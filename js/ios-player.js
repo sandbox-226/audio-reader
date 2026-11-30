@@ -1,0 +1,512 @@
+// iOS Lock-Screen & Background Audiobook Player Engine.
+//
+// How continuous iOS locked-screen playback works here:
+// 1. Both <audio id="tts-main-audio" playsinline> and <audio id="tts-keepalive-audio" playsinline loop>
+//    are unlocked synchronously inside the user's Play tap gesture, activating AVAudioSessionCategoryPlayback
+//    (plays even when the iPhone hardware mute switch is ON and continues when the screen locks).
+// 2. While `playing === true`, `keepaliveAudio` loops a tiny -90 dBFS dithered WAV so iOS WebKit never
+//    drops the media playback session during micro-transitions between chunks or brief synthesis waits.
+//    As soon as the user pauses or stops, BOTH audio elements pause immediately so Lock Screen state matches.
+// 3. Lookahead Pre-Buffer Queue renders chunks ahead (default 10 chunks ahead on iOS, 5 on desktop)
+//    and stores normalized WAVs in IndexedDB ('audio_cache'). A dedicated `prebufferChapter()` mode
+//    renders the whole chapter ahead (holding Screen Wake Lock while unlocked) so iOS Metal's background
+//    WebGPU restrictions never interrupt locked-screen listening!
+// 4. Full MediaSession API integration: Lock Screen / Control Center / AirPods metadata & transport controls.
+
+import { createSilentKeepAliveWavUrl, processChunkWav } from './audio-norm.js';
+import { getCachedChunkAudio, makeAudioCacheKey, putCachedChunkAudio } from './storage.js';
+import { computeProfileSignature } from './zonos-engine.js';
+
+export function isIOSDevice() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+export class AudiobookPlayer {
+  constructor({ mainAudioEl, keepaliveAudioEl, zonosEngine, onEvent }) {
+    this.mainAudio = mainAudioEl;
+    this.keepaliveAudio = keepaliveAudioEl;
+    this.zonos = zonosEngine;
+    this.onEvent = onEvent || (() => {});
+
+    this.keepaliveUrl = createSilentKeepAliveWavUrl();
+    this.keepaliveAudio.src = this.keepaliveUrl;
+    this.keepaliveAudio.loop = true;
+    this.keepaliveAudio.volume = 0.02;
+
+    this.book = null; // { id, title, author, language, coverDataUrl, chapters }
+    this.chapterIndex = 0;
+    this.chunks = [];
+    this.chunkIndex = 0;
+    this.profile = null;
+
+    this.playing = false;
+    this.synthesizing = false;
+    this.prebufferingChapter = false;
+    this.playbackRate = 1.0;
+    this.lookaheadCount = isIOSDevice() ? 10 : 5;
+    this.keepScreenAwake = true;
+
+    this._currentBlobUrl = null;
+    this._inFlightMap = new Map(); // cacheKey -> Promise<ArrayBuffer>
+    this._sessionToken = 0;
+    this._abortController = null;
+    this._wakeLock = null;
+    this._unlocked = false;
+
+    this._bindAudioEvents();
+    this._bindMediaSession();
+    this._bindVisibilityWakeLock();
+  }
+
+  _emit(type, detail = {}) {
+    this.onEvent({ type, ...detail });
+  }
+
+  _bindAudioEvents() {
+    this.mainAudio.addEventListener('ended', () => {
+      if (!this.playing) return;
+      this._advanceToNextChunk();
+    });
+
+    this.mainAudio.addEventListener('timeupdate', () => {
+      this._updateMediaPositionState();
+      this._emit('timeupdate', {
+        currentTime: this.mainAudio.currentTime || 0,
+        duration: this.mainAudio.duration || 0,
+      });
+    });
+
+    this.mainAudio.addEventListener('pause', () => {
+      // Handle system-initiated pause (e.g. headphones unplugged or phone call ended without resume)
+      if (this.playing && this.mainAudio.ended === false && this._switchingSrc !== true) {
+        // Give a tiny check: if paused externally from Lock Screen while not switching tracks
+      }
+    });
+  }
+
+  _bindMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const safeHandler = (action, fn) => {
+      try {
+        ms.setActionHandler(action, fn);
+      } catch {
+        /* unsupported action on this OS */
+      }
+    };
+
+    safeHandler('play', () => this.play());
+    safeHandler('pause', () => this.pause());
+    safeHandler('stop', () => this.pause());
+    safeHandler('previoustrack', () => this.prevChunk());
+    safeHandler('nexttrack', () => this.nextChunk());
+    safeHandler('seekbackward', (details) => {
+      const skip = details.seekOffset || 10;
+      if (this.mainAudio.currentTime > skip + 1) {
+        this.mainAudio.currentTime = Math.max(0, this.mainAudio.currentTime - skip);
+      } else {
+        this.prevChunk();
+      }
+    });
+    safeHandler('seekforward', (details) => {
+      const skip = details.seekOffset || 10;
+      if (Number.isFinite(this.mainAudio.duration) && this.mainAudio.currentTime + skip < this.mainAudio.duration - 0.5) {
+        this.mainAudio.currentTime += skip;
+      } else {
+        this.nextChunk();
+      }
+    });
+  }
+
+  _updateMediaMetadata() {
+    if (!('mediaSession' in navigator) || !this.book) return;
+    const chapter = this.book.chapters[this.chapterIndex];
+    const artwork = [];
+    if (this.book.coverDataUrl) {
+      artwork.push({ src: this.book.coverDataUrl, sizes: '512x512' });
+    } else {
+      artwork.push({ src: new URL('./icons/icon.svg', location.href).href, sizes: '512x512', type: 'image/svg+xml' });
+    }
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: `${chapter?.title || `Kapitola ${this.chapterIndex + 1}`} (${this.chunkIndex + 1}/${Math.max(1, this.chunks.length)})`,
+        artist: this.book.author || 'EPUB Čtečka',
+        album: this.book.title || 'Audiokniha',
+        artwork,
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  _updateMediaPositionState() {
+    if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+    const dur = this.mainAudio.duration;
+    const pos = this.mainAudio.currentTime;
+    if (Number.isFinite(dur) && dur > 0 && Number.isFinite(pos)) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: dur,
+          playbackRate: this.mainAudio.playbackRate || 1.0,
+          position: Math.min(dur, Math.max(0, pos)),
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  _bindVisibilityWakeLock() {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (this.playing || this.prebufferingChapter) && this.keepScreenAwake) {
+        this._acquireWakeLock();
+      }
+    });
+  }
+
+  async _acquireWakeLock() {
+    if (!this.keepScreenAwake || !('wakeLock' in navigator)) return;
+    try {
+      if (!this._wakeLock) {
+        this._wakeLock = await navigator.wakeLock.request('screen');
+        this._wakeLock.addEventListener('release', () => {
+          this._wakeLock = null;
+        });
+      }
+    } catch {
+      /* ignore wakeLock denial */
+    }
+  }
+
+  async _releaseWakeLock() {
+    if (this._wakeLock) {
+      try {
+        await this._wakeLock.release();
+      } catch {
+        /* ignore */
+      }
+      this._wakeLock = null;
+    }
+  }
+
+  /**
+   * Must be invoked synchronously inside user tap/click handler on iOS!
+   */
+  unlockAudioFromGesture() {
+    if (this._unlocked) return;
+    try {
+      this.keepaliveAudio.play().then(() => {
+        if (!this.playing) this.keepaliveAudio.pause();
+      }).catch(() => {});
+      if (!this.mainAudio.src) {
+        this.mainAudio.src = this.keepaliveUrl;
+        this.mainAudio.play().then(() => {
+          if (!this.playing) this.mainAudio.pause();
+        }).catch(() => {});
+      }
+      this._unlocked = true;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  setPlaybackRate(rate) {
+    this.playbackRate = Math.max(0.7, Math.min(2.0, Number(rate) || 1.0));
+    this.mainAudio.preservesPitch = true;
+    this.mainAudio.playbackRate = this.playbackRate;
+    this._updateMediaPositionState();
+  }
+
+  setContext({ book, chapterIndex, chunks, chunkIndex = 0, profile }) {
+    const changedChapter = !this.book || this.book.id !== book?.id || this.chapterIndex !== chapterIndex;
+    this.book = book;
+    this.chapterIndex = chapterIndex;
+    this.chunks = chunks || [];
+    this.chunkIndex = Math.max(0, Math.min(chunkIndex, Math.max(0, this.chunks.length - 1)));
+    this.profile = profile;
+    if (changedChapter) {
+      this._updateMediaMetadata();
+    }
+  }
+
+  updateProfile(profile, rebuiltChunks = null) {
+    this.profile = profile;
+    if (rebuiltChunks) {
+      this.chunks = rebuiltChunks;
+      this.chunkIndex = Math.min(this.chunkIndex, Math.max(0, this.chunks.length - 1));
+    }
+  }
+
+  async ensureChunkWav(targetChunkIndex, { signal = null } = {}) {
+    if (!this.book || !this.profile || targetChunkIndex < 0 || targetChunkIndex >= this.chunks.length) {
+      return null;
+    }
+    const chunk = this.chunks[targetChunkIndex];
+    const sig = computeProfileSignature(this.profile);
+    const cacheKey = makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig);
+
+    const cached = await getCachedChunkAudio(cacheKey);
+    if (cached?.wavBuffer) {
+      return cached.wavBuffer;
+    }
+
+    if (this._inFlightMap.has(cacheKey)) {
+      return this._inFlightMap.get(cacheKey);
+    }
+
+    const promise = (async () => {
+      this.synthesizing = true;
+      this._emit('synth-start', { chunkIndex: targetChunkIndex, totalChunks: this.chunks.length });
+      try {
+        const { wavBuffer: rawWav, warnings } = await this.zonos.synthesizeWav(
+          chunk.normalizedText,
+          this.profile,
+          {
+            bookLanguage: this.book.language || 'cs',
+            signal,
+          }
+        );
+
+        const isLastInChapter = targetChunkIndex === this.chunks.length - 1;
+        const pauseAfterMs = isLastInChapter
+          ? Number(this.profile.chapter_pause_ms ?? 1400)
+          : chunk.endsParagraph
+            ? Number(this.profile.paragraph_pause_ms ?? 650)
+            : Number(this.profile.sentence_pause_ms ?? 250);
+
+        const processed = processChunkWav(rawWav, {
+          normalizeLoudness: this.profile.normalize_chunk_loudness !== false,
+          targetLufs: Number(this.profile.target_lufs ?? -18.0),
+          pauseAfterMs,
+        });
+
+        await putCachedChunkAudio({
+          key: cacheKey,
+          bookId: this.book.id,
+          chapterIndex: this.chapterIndex,
+          chunkIndex: targetChunkIndex,
+          profileSig: sig,
+          wavBuffer: processed.wavBuffer,
+          durationSec: processed.durationSec,
+        });
+
+        this._emit('chunk-cached', {
+          chunkIndex: targetChunkIndex,
+          warnings,
+        });
+        return processed.wavBuffer;
+      } finally {
+        this._inFlightMap.delete(cacheKey);
+        this.synthesizing = this._inFlightMap.size > 0;
+        this._emit('synth-end', { chunkIndex: targetChunkIndex });
+      }
+    })();
+
+    this._inFlightMap.set(cacheKey, promise);
+    return promise;
+  }
+
+  async _pumpLookahead(token, startFromChunk) {
+    const end = Math.min(this.chunks.length, startFromChunk + 1 + this.lookaheadCount);
+    for (let idx = startFromChunk + 1; idx < end; idx++) {
+      if (token !== this._sessionToken || !this.playing) return;
+      try {
+        await this.ensureChunkWav(idx, { signal: this._abortController?.signal });
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        console.warn('Přednačítání bloku selhalo:', err);
+        return;
+      }
+    }
+  }
+
+  async play(specificChunkIndex = null) {
+    if (!this.book || !this.chunks.length) return;
+    this.unlockAudioFromGesture();
+
+    if (specificChunkIndex !== null && specificChunkIndex >= 0 && specificChunkIndex < this.chunks.length) {
+      this.chunkIndex = specificChunkIndex;
+    }
+
+    // Resume mid-chunk if already paused on the exact same chunk blob
+    if (
+      specificChunkIndex === null &&
+      !this.playing &&
+      this._currentBlobUrl &&
+      this._loadedChunkKey === `${this.book.id}:${this.chapterIndex}:${this.chunkIndex}:${computeProfileSignature(this.profile)}` &&
+      this.mainAudio.currentTime > 0 &&
+      !this.mainAudio.ended
+    ) {
+      this.playing = true;
+      this.keepaliveAudio.play().catch(() => {});
+      await this.mainAudio.play();
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+      this._acquireWakeLock();
+      this._emit('state', { playing: true, chunkIndex: this.chunkIndex });
+      this._pumpLookahead(this._sessionToken, this.chunkIndex);
+      return;
+    }
+
+    this._sessionToken += 1;
+    const token = this._sessionToken;
+    this._abortController?.abort();
+    this._abortController = new AbortController();
+
+    this.playing = true;
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+    this._acquireWakeLock();
+    // Start silent bridge immediately so iOS holds the audio session while WebGPU generates the first chunk!
+    this.keepaliveAudio.play().catch(() => {});
+
+    this._emit('state', { playing: true, chunkIndex: this.chunkIndex });
+    await this._playCurrentChunk(token);
+  }
+
+  async _playCurrentChunk(token) {
+    if (token !== this._sessionToken || !this.playing) return;
+    this._updateMediaMetadata();
+    this._emit('chunk-active', {
+      chapterIndex: this.chapterIndex,
+      chunkIndex: this.chunkIndex,
+      chunk: this.chunks[this.chunkIndex],
+    });
+
+    try {
+      const wavBuffer = await this.ensureChunkWav(this.chunkIndex, {
+        signal: this._abortController?.signal,
+      });
+      if (token !== this._sessionToken || !this.playing || !wavBuffer) return;
+
+      // Kick off lookahead synthesis for upcoming chunks in background!
+      this._pumpLookahead(token, this.chunkIndex);
+
+      this._switchingSrc = true;
+      if (this._currentBlobUrl) {
+        URL.revokeObjectURL(this._currentBlobUrl);
+      }
+      this._currentBlobUrl = URL.createObjectURL(new Blob([wavBuffer], { type: 'audio/wav' }));
+      this._loadedChunkKey = `${this.book.id}:${this.chapterIndex}:${this.chunkIndex}:${computeProfileSignature(this.profile)}`;
+
+      this.mainAudio.src = this._currentBlobUrl;
+      this.mainAudio.preservesPitch = true;
+      this.mainAudio.playbackRate = this.playbackRate;
+      await this.mainAudio.play();
+      this._switchingSrc = false;
+      this._updateMediaPositionState();
+    } catch (err) {
+      this._switchingSrc = false;
+      if (err?.name === 'AbortError') return;
+      this.pause();
+      this._emit('error', { message: err?.message || String(err) });
+    }
+  }
+
+  async _advanceToNextChunk() {
+    if (!this.playing) return;
+    if (this.chunkIndex + 1 < this.chunks.length) {
+      this.chunkIndex += 1;
+      await this._playCurrentChunk(this._sessionToken);
+    } else if (this.book && this.chapterIndex + 1 < this.book.chapters.length) {
+      // Request app controller to switch to the next chapter and continue seamless playback
+      this._emit('chapter-ended', { nextChapterIndex: this.chapterIndex + 1 });
+    } else {
+      this.pause();
+      this._emit('book-ended');
+    }
+  }
+
+  pause() {
+    this.playing = false;
+    this._sessionToken += 1;
+    try {
+      this.mainAudio.pause();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.keepaliveAudio.pause();
+    } catch {
+      /* ignore */
+    }
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = 'paused';
+    }
+    if (!this.prebufferingChapter) {
+      this._releaseWakeLock();
+    }
+    this._emit('state', { playing: false, chunkIndex: this.chunkIndex });
+  }
+
+  async prevChunk() {
+    if (!this.chunks.length) return;
+    const nextIdx = Math.max(0, this.chunkIndex - 1);
+    if (this.playing) {
+      await this.play(nextIdx);
+    } else {
+      this.chunkIndex = nextIdx;
+      this._loadedChunkKey = null;
+      this._emit('chunk-active', {
+        chapterIndex: this.chapterIndex,
+        chunkIndex: this.chunkIndex,
+        chunk: this.chunks[this.chunkIndex],
+      });
+    }
+  }
+
+  async nextChunk() {
+    if (!this.chunks.length) return;
+    if (this.chunkIndex + 1 < this.chunks.length) {
+      const nextIdx = this.chunkIndex + 1;
+      if (this.playing) {
+        await this.play(nextIdx);
+      } else {
+        this.chunkIndex = nextIdx;
+        this._loadedChunkKey = null;
+        this._emit('chunk-active', {
+          chapterIndex: this.chapterIndex,
+          chunkIndex: this.chunkIndex,
+          chunk: this.chunks[this.chunkIndex],
+        });
+      }
+    } else if (this.book && this.chapterIndex + 1 < this.book.chapters.length) {
+      this._emit('chapter-ended', { nextChapterIndex: this.chapterIndex + 1, autoPlay: this.playing });
+    }
+  }
+
+  /**
+   * Pre-renders the entire current chapter into IndexedDB while the screen is unlocked
+   * (holding WakeLock) so iOS locked-screen playback runs 100% from cached WAVs without GPU background limits.
+   */
+  async prebufferWholeChapter(onProgress) {
+    if (!this.book || !this.chunks.length || this.prebufferingChapter) return;
+    this.prebufferingChapter = true;
+    const ctrl = new AbortController();
+    this._prebufferAbort = ctrl;
+    await this._acquireWakeLock();
+
+    try {
+      for (let i = 0; i < this.chunks.length; i++) {
+        if (ctrl.signal.aborted) break;
+        onProgress?.({ done: i, total: this.chunks.length });
+        await this.ensureChunkWav(i, { signal: ctrl.signal });
+      }
+      onProgress?.({ done: this.chunks.length, total: this.chunks.length, completed: !ctrl.signal.aborted });
+    } finally {
+      this.prebufferingChapter = false;
+      this._prebufferAbort = null;
+      if (!this.playing) {
+        await this._releaseWakeLock();
+      }
+    }
+  }
+
+  cancelPrebuffer() {
+    this._prebufferAbort?.abort();
+  }
+}

@@ -1,0 +1,435 @@
+// Zero-dependency native browser EPUB 2 / EPUB 3 parser.
+// Uses DecompressionStream('deflate-raw') for ZIP unpacking + DOMParser for OPF, NCX/Nav TOC, and XHTML chapters.
+
+const TEXT_DECODER = new TextDecoder('utf-8');
+
+function normalizeZipPath(path) {
+  const parts = [];
+  for (const raw of String(path || '').replace(/\\/g, '/').split('/')) {
+    if (!raw || raw === '.') continue;
+    if (raw === '..') parts.pop();
+    else parts.push(raw);
+  }
+  return parts.join('/');
+}
+
+function resolveRelativePath(baseFile, href) {
+  if (!href) return '';
+  const cleanHref = href.split('#')[0].split('?')[0];
+  let decoded = cleanHref;
+  try {
+    decoded = decodeURIComponent(cleanHref);
+  } catch {
+    /* keep raw */
+  }
+  const baseParts = normalizeZipPath(baseFile).split('/');
+  baseParts.pop(); // directory
+  return normalizeZipPath([...baseParts, decoded].join('/'));
+}
+
+async function inflateRaw(compressedBytes) {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('Tento prohlížeč nepodporuje DecompressionStream pro rozbalení EPUB archivu.');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  writer.write(compressedBytes);
+  writer.close();
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+export class ZipArchive {
+  constructor(arrayBuffer) {
+    this.bytes = new Uint8Array(arrayBuffer);
+    this.view = new DataView(arrayBuffer);
+    this.entries = new Map();
+    this.lowerIndex = new Map();
+    this._parseCentralDirectory();
+  }
+
+  _parseCentralDirectory() {
+    const len = this.bytes.byteLength;
+    const minPos = Math.max(0, len - 65557);
+    let eocdPos = -1;
+    for (let i = len - 22; i >= minPos; i--) {
+      if (this.view.getUint32(i, true) === 0x06054b50) {
+        eocdPos = i;
+        break;
+      }
+    }
+    if (eocdPos < 0) {
+      throw new Error('Soubor není platný EPUB/ZIP archiv (chybí EOCD záznam).');
+    }
+
+    const totalEntries = this.view.getUint16(eocdPos + 10, true);
+    const cdOffset = this.view.getUint32(eocdPos + 16, true);
+    let ptr = cdOffset;
+
+    for (let i = 0; i < totalEntries && ptr + 46 <= len; i++) {
+      const sig = this.view.getUint32(ptr, true);
+      if (sig !== 0x02014b50) break;
+      const compression = this.view.getUint16(ptr + 10, true);
+      const compressedSize = this.view.getUint32(ptr + 20, true);
+      const uncompressedSize = this.view.getUint32(ptr + 24, true);
+      const nameLen = this.view.getUint16(ptr + 28, true);
+      const extraLen = this.view.getUint16(ptr + 30, true);
+      const commentLen = this.view.getUint16(ptr + 32, true);
+      const localHeaderOffset = this.view.getUint32(ptr + 42, true);
+
+      const rawName = TEXT_DECODER.decode(this.bytes.subarray(ptr + 46, ptr + 46 + nameLen));
+      const name = normalizeZipPath(rawName);
+      if (name && !rawName.endsWith('/')) {
+        const entry = { name, compression, compressedSize, uncompressedSize, localHeaderOffset };
+        this.entries.set(name, entry);
+        this.lowerIndex.set(name.toLowerCase(), entry);
+      }
+      ptr += 46 + nameLen + extraLen + commentLen;
+    }
+  }
+
+  findEntry(path) {
+    const norm = normalizeZipPath(path);
+    return this.entries.get(norm) || this.lowerIndex.get(norm.toLowerCase()) || null;
+  }
+
+  async readBytes(path) {
+    const entry = this.findEntry(path);
+    if (!entry) return null;
+    const lho = entry.localHeaderOffset;
+    if (this.view.getUint32(lho, true) !== 0x04034b50) {
+      throw new Error(`Poškozená hlavička souboru v EPUBu: ${entry.name}`);
+    }
+    const nameLen = this.view.getUint16(lho + 26, true);
+    const extraLen = this.view.getUint16(lho + 28, true);
+    const dataStart = lho + 30 + nameLen + extraLen;
+    const slice = this.bytes.subarray(dataStart, dataStart + entry.compressedSize);
+    if (entry.compression === 0) return slice.slice();
+    if (entry.compression === 8) return await inflateRaw(slice);
+    throw new Error(`Nepodporovaná ZIP komprese (${entry.compression}) u souboru ${entry.name}.`);
+  }
+
+  async readText(path) {
+    const bytes = await this.readBytes(path);
+    if (!bytes) return null;
+    return TEXT_DECODER.decode(bytes);
+  }
+}
+
+function parseXml(xmlText, mime = 'application/xml') {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText, mime);
+  if (doc.querySelector('parsererror')) {
+    return parser.parseFromString(xmlText, 'text/html');
+  }
+  return doc;
+}
+
+function firstByLocalName(root, localName) {
+  const all = root.getElementsByTagName('*');
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].localName === localName) return all[i];
+  }
+  return null;
+}
+
+function allByLocalName(root, localName) {
+  const out = [];
+  const all = root.getElementsByTagName('*');
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].localName === localName) out.push(all[i]);
+  }
+  return out;
+}
+
+function bytesToDataUrl(bytes, mediaType = 'image/jpeg') {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mediaType};base64,${btoa(binary)}`;
+}
+
+async function parseTocMap(zip, opfPath, manifestById, spineTocId) {
+  const tocMap = new Map();
+
+  // 1. EPUB 3 <item properties="nav">
+  for (const item of manifestById.values()) {
+    if (item.properties.split(/\s+/).includes('nav')) {
+      const navText = await zip.readText(item.fullPath);
+      if (navText) {
+        const doc = parseXml(navText, 'application/xhtml+xml');
+        const links = allByLocalName(doc, 'a');
+        for (const a of links) {
+          const href = a.getAttribute('href');
+          const label = (a.textContent || '').replace(/\s+/g, ' ').trim();
+          if (href && label) {
+            const target = resolveRelativePath(item.fullPath, href);
+            if (target && !tocMap.has(target)) tocMap.set(target, label);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. EPUB 2 NCX
+  const ncxItem =
+    (spineTocId && manifestById.get(spineTocId)) ||
+    Array.from(manifestById.values()).find((it) => it.mediaType.includes('dtbncx'));
+  if (ncxItem) {
+    const ncxText = await zip.readText(ncxItem.fullPath);
+    if (ncxText) {
+      const doc = parseXml(ncxText, 'application/xml');
+      const navPoints = allByLocalName(doc, 'navPoint');
+      for (const np of navPoints) {
+        const textEl = firstByLocalName(np, 'text');
+        const contentEl = firstByLocalName(np, 'content');
+        const label = (textEl?.textContent || '').replace(/\s+/g, ' ').trim();
+        const src = contentEl?.getAttribute('src');
+        if (label && src) {
+          const target = resolveRelativePath(ncxItem.fullPath, src);
+          if (target && !tocMap.has(target)) tocMap.set(target, label);
+        }
+      }
+    }
+  }
+  return tocMap;
+}
+
+const BLOCK_TAGS = new Set([
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'blockquote',
+  'dt',
+  'dd',
+  'figcaption',
+  'pre',
+]);
+const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'svg', 'math', 'nav', 'head', 'audio', 'video']);
+
+function extractChapterBlocks(xhtmlText) {
+  const doc = parseXml(xhtmlText, 'application/xhtml+xml');
+  const body = firstByLocalName(doc, 'body') || doc.documentElement;
+  if (!body) return { heading: '', blocks: [] };
+
+  for (const tag of SKIP_TAGS) {
+    for (const el of Array.from(allByLocalName(body, tag))) {
+      el.remove();
+    }
+  }
+
+  const blocks = [];
+  let firstHeading = '';
+
+  function hasNestedBlock(el) {
+    for (const child of el.children) {
+      const ln = (child.localName || '').toLowerCase();
+      if (BLOCK_TAGS.has(ln) || ln === 'div' || ln === 'section' || ln === 'article') {
+        if (ln === 'div' || ln === 'section' || ln === 'article') {
+          if (hasNestedBlock(child)) return true;
+          for (const gc of child.children) {
+            if (BLOCK_TAGS.has((gc.localName || '').toLowerCase())) return true;
+          }
+        } else {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function walk(node) {
+    if (!node || node.nodeType !== 1) return;
+    const tag = (node.localName || '').toLowerCase();
+    if (SKIP_TAGS.has(tag)) return;
+
+    if (BLOCK_TAGS.has(tag) && !hasNestedBlock(node)) {
+      const text = (node.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      if (text) {
+        const isHeading = /^h[1-6]$/.test(tag);
+        if (isHeading && !firstHeading) firstHeading = text;
+        blocks.push({
+          type: isHeading ? 'heading' : tag === 'blockquote' ? 'quote' : 'p',
+          tag,
+          text,
+        });
+      }
+      return;
+    }
+
+    if ((tag === 'div' || tag === 'section' || tag === 'td') && node.children.length === 0) {
+      const text = (node.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      if (text) blocks.push({ type: 'p', tag: 'p', text });
+      return;
+    }
+
+    for (const child of node.children) {
+      walk(child);
+    }
+  }
+
+  walk(body);
+
+  // Fallback if book uses plain text / <br> inside <body> without <p> tags
+  if (!blocks.length) {
+    const rawLines = (body.textContent || '')
+      .replace(/\u00a0/g, ' ')
+      .split(/\n{2,}/)
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    for (const line of rawLines) {
+      blocks.push({ type: 'p', tag: 'p', text: line });
+    }
+  }
+
+  return { heading: firstHeading, blocks };
+}
+
+export async function parseEpubBuffer(arrayBuffer, fallbackFilename = 'kniha.epub') {
+  const zip = new ZipArchive(arrayBuffer);
+
+  const containerXml = await zip.readText('META-INF/container.xml');
+  if (!containerXml) {
+    throw new Error('Neplatný EPUB: chybí soubor META-INF/container.xml.');
+  }
+  const containerDoc = parseXml(containerXml, 'application/xml');
+  const rootfileEl = firstByLocalName(containerDoc, 'rootfile');
+  const opfPath = normalizeZipPath(rootfileEl?.getAttribute('full-path') || '');
+  if (!opfPath) {
+    throw new Error('Neplatný EPUB: nelze najít cestu k OPF balíčku.');
+  }
+
+  const opfXml = await zip.readText(opfPath);
+  if (!opfXml) {
+    throw new Error(`Neplatný EPUB: soubor ${opfPath} nebyl v archivu nalezen.`);
+  }
+  const opfDoc = parseXml(opfXml, 'application/xml');
+
+  const title =
+    (firstByLocalName(opfDoc, 'title')?.textContent || '').trim() ||
+    fallbackFilename.replace(/\.epub$/i, '');
+  const author = (firstByLocalName(opfDoc, 'creator')?.textContent || '').trim() || 'Neznámý autor';
+  const rawLang = (firstByLocalName(opfDoc, 'language')?.textContent || 'cs').trim();
+
+  const manifestById = new Map();
+  for (const itemEl of allByLocalName(opfDoc, 'item')) {
+    const id = itemEl.getAttribute('id');
+    const href = itemEl.getAttribute('href');
+    if (!id || !href) continue;
+    const mediaType = (itemEl.getAttribute('media-type') || '').toLowerCase();
+    const properties = itemEl.getAttribute('properties') || '';
+    const fullPath = resolveRelativePath(opfPath, href);
+    manifestById.set(id, { id, href, fullPath, mediaType, properties });
+  }
+
+  // Extract cover image if present (kept compact as Data URL for IndexedDB & iOS Lock Screen artwork)
+  let coverDataUrl = null;
+  let coverItem = Array.from(manifestById.values()).find((it) =>
+    it.properties.split(/\s+/).includes('cover-image')
+  );
+  if (!coverItem) {
+    for (const metaEl of allByLocalName(opfDoc, 'meta')) {
+      if ((metaEl.getAttribute('name') || '').toLowerCase() === 'cover') {
+        const cid = metaEl.getAttribute('content');
+        if (cid && manifestById.has(cid)) {
+          coverItem = manifestById.get(cid);
+          break;
+        }
+      }
+    }
+  }
+  if (!coverItem) {
+    coverItem = Array.from(manifestById.values()).find(
+      (it) => it.mediaType.startsWith('image/') && /cover/i.test(it.href)
+    );
+  }
+  if (coverItem && coverItem.mediaType.startsWith('image/')) {
+    try {
+      const imgBytes = await zip.readBytes(coverItem.fullPath);
+      if (imgBytes && imgBytes.byteLength < 2_500_000) {
+        coverDataUrl = bytesToDataUrl(imgBytes, coverItem.mediaType);
+      }
+    } catch {
+      /* ignore optional cover error */
+    }
+  }
+
+  const spineEl = firstByLocalName(opfDoc, 'spine');
+  const spineTocId = spineEl?.getAttribute('toc') || '';
+  const tocMap = await parseTocMap(zip, opfPath, manifestById, spineTocId);
+
+  const chapters = [];
+  let totalWords = 0;
+  const itemrefs = spineEl ? allByLocalName(spineEl, 'itemref') : [];
+
+  for (const ref of itemrefs) {
+    if ((ref.getAttribute('linear') || 'yes').toLowerCase() === 'no') continue;
+    const idref = ref.getAttribute('idref');
+    const item = idref ? manifestById.get(idref) : null;
+    if (!item) continue;
+    if (
+      !item.mediaType.includes('html') &&
+      !item.mediaType.includes('xml') &&
+      !/\.(x?html?|xml)$/i.test(item.href)
+    ) {
+      continue;
+    }
+    if (item.properties.split(/\s+/).includes('nav')) continue;
+
+    const xhtml = await zip.readText(item.fullPath);
+    if (!xhtml) continue;
+    const { heading, blocks } = extractChapterBlocks(xhtml);
+    const wordCount = blocks.reduce((acc, b) => acc + b.text.split(/\s+/).filter(Boolean).length, 0);
+    if (blocks.length === 0 || wordCount === 0) continue;
+
+    const chapterIndex = chapters.length;
+    const tocTitle = tocMap.get(item.fullPath);
+    const chapterTitle =
+      tocTitle ||
+      heading ||
+      (blocks[0].text.length <= 72 ? blocks[0].text : `Kapitola ${chapterIndex + 1}`);
+
+    chapters.push({
+      index: chapterIndex,
+      href: item.fullPath,
+      title: chapterTitle,
+      wordCount,
+      blocks,
+    });
+    totalWords += wordCount;
+  }
+
+  if (!chapters.length) {
+    throw new Error('V EPUB knize se nepodařilo nalézt žádné čitelné textové kapitoly.');
+  }
+
+  return {
+    title,
+    author,
+    language: rawLang,
+    coverDataUrl,
+    chapters,
+    totalWords,
+  };
+}

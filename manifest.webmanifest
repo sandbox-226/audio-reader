@@ -1,0 +1,20 @@
+{
+  "name": "EPUB Čtečka & ZONOS3 WebGPU",
+  "short_name": "EPUB ZONOS3",
+  "description": "Webová EPUB čtečka s lokální WebGPU syntézou řeči ZONOS3-Mini, diskovou cache modelu a přehráváním na uzamčené obrazovce iOS.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#312e81",
+  "lang": "cs",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

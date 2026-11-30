@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="cs" data-theme="sepia">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- Prevent CDN Referer rejections when fetching Hugging Face model shards from *.github.io -->
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#312e81">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="EPUB ZONOS3">
+  <title>EPUB Čtečka &amp; ZONOS3-Mini WebGPU</title>
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon.svg">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Sticky Reader Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol">☰ Kapitoly</button>
+      <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
+    </div>
+    <div class="topbar-right">
+      <button type="button" id="btn-open-epub" class="btn primary btn-sm">📂 Otevřít EPUB</button>
+      <input type="file" id="file-epub-input" accept=".epub,application/epub+zip" hidden>
+      <button type="button" id="btn-open-library" class="btn ghost btn-sm" title="Uložené knihy v prohlížeči">📚 Knihovna</button>
+      <button type="button" id="btn-open-profiles" class="btn ghost btn-sm" title="Profily hlasu a slovník">🎙 Hlasy</button>
+      <button type="button" id="btn-open-model" class="btn ghost btn-sm" title="Nastavení WebGPU modelu a diskové cache">
+        <span id="model-status-pill" class="status-pill idle">WebGPU: Nenačteno</span>
+      </button>
+      <div class="typo-group" aria-label="Vzhled čtečky">
+        <button type="button" id="btn-font-dec" class="btn ghost btn-xs" title="Zmenšit písmo">A−</button>
+        <button type="button" id="btn-font-inc" class="btn ghost btn-xs" title="Zvětšit písmo">A+</button>
+        <button type="button" id="btn-reader-theme" class="btn ghost btn-xs" title="Přepnout motiv (Sépie / Světlý / Tmavý)">◐</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Chapter Table of Contents Drawer -->
+  <aside id="toc-drawer" class="toc-drawer" aria-label="Kapitoly knihy">
+    <div class="toc-header">
+      <div class="toc-book-meta">
+        <img id="toc-book-cover" class="toc-cover" alt="Obálka knihy" hidden>
+        <div>
+          <strong id="toc-book-title">Žádná kniha</strong>
+          <div id="toc-book-author" class="muted small">Načtěte soubor .epub</div>
+        </div>
+      </div>
+      <button type="button" id="btn-close-toc" class="btn ghost btn-xs" aria-label="Zavřít obsah">✕</button>
+    </div>
+    <ul id="toc-chapter-list" class="toc-list"></ul>
+  </aside>
+
+  <!-- Main Reader Viewport -->
+  <main class="reader-viewport">
+    <!-- Empty / Welcome State -->
+    <section id="empty-reader-state" class="empty-state">
+      <div class="empty-card">
+        <img src="./icons/icon.svg" alt="" class="empty-logo" width="72" height="72">
+        <h1>Webová EPUB čtečka se ZONOS3-Mini WebGPU</h1>
+        <p class="muted">
+          Otevřete libovolnou knihu <code>.epub</code> přímo v prohlížeči (100% lokálně, připraveno pro GitHub Pages).
+          Model <strong>ZONOS3-Mini</strong> se při prvním načtení uloží do diskové cache prohlížeče a používá hlasové profily i slovník z vašeho projektu.
+        </p>
+        <div class="empty-actions">
+          <button type="button" id="btn-empty-upload" class="btn primary">📂 Vybrat soubor .epub</button>
+          <button type="button" id="btn-load-demo-book" class="btn secondary">📖 Otevřít ukázkovou kapitolu</button>
+        </div>
+        <div class="ios-tip-box">
+          <strong>Tip pro iPhone / iPad (přehrávání při zamknuté obrazovce):</strong>
+          <ul>
+            <li>Přidejte si stránku přes <em>Sdílet → Přidat na plochu</em> pro plnohodnotný režim aplikace.</li>
+            <li>Před zamknutím obrazovky můžete na liště přehrávače klepnout na <strong>📱 Přednačíst kapitolu</strong> — celá kapitola se vyrenderuje na WebGPU dopředu do paměti, takže po zamknutí telefonu hraje plynule i s přepínači na uzamčené obrazovce a AirPodech.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Book Chapter Reader -->
+    <article id="reader-article" class="reader-article" hidden>
+      <header class="chapter-header">
+        <div id="chapter-kicker" class="chapter-kicker">Kapitola 1</div>
+        <h1 id="chapter-heading" class="chapter-heading">Název kapitoly</h1>
+        <div id="chapter-meta" class="muted small">0 slov</div>
+      </header>
+
+      <div id="chapter-blocks" class="chapter-blocks"></div>
+
+      <footer class="chapter-nav-footer">
+        <button type="button" id="btn-prev-chapter" class="btn secondary">← Předchozí kapitola</button>
+        <button type="button" id="btn-next-chapter" class="btn secondary">Další kapitola →</button>
+      </footer>
+    </article>
+  </main>
+
+  <!-- Persistent Bottom Audiobook & iOS Lock-Screen Player Bar -->
+  <section id="player-bar" class="player-bar" aria-label="Přehrávač předčítání" hidden>
+    <div class="player-controls">
+      <button type="button" id="btn-prev-chunk" class="btn ghost btn-sm" title="Předchozí blok">⏮</button>
+      <button type="button" id="btn-play-pause" class="btn primary">▶ Přehrát</button>
+      <button type="button" id="btn-next-chunk" class="btn ghost btn-sm" title="Další blok">⏭</button>
+    </div>
+
+    <div class="player-status">
+      <strong id="player-chunk-label">Kap. 1/1 · Blok 1/1</strong>
+      <div class="player-badges">
+        <span id="player-cache-badge" class="mini-badge">V cache: 0/0</span>
+        <span id="player-synth-badge" class="mini-badge synth" hidden>Syntéza…</span>
+      </div>
+    </div>
+
+    <div class="player-options">
+      <select id="select-profile-quick" class="compact-select" aria-label="Hlasový profil"></select>
+      <select id="select-playback-rate" class="compact-select" aria-label="Rychlost přehrávání">
+        <option value="0.85">0,85×</option>
+        <option value="0.95">0,95×</option>
+        <option value="1" selected>1,0×</option>
+        <option value="1.1">1,1×</option>
+        <option value="1.25">1,25×</option>
+        <option value="1.5">1,5×</option>
+      </select>
+      <button type="button" id="btn-prebuffer-ios" class="btn secondary btn-sm" title="Vygeneruje celou kapitolu dopředu do IndexedDB pro nerušený poslech se zamknutou obrazovkou na iOS">
+        📱 Přednačíst kapitolu (iOS zámek)
+      </button>
+      <button type="button" id="btn-export-chapter-wav" class="btn ghost btn-sm" title="Vygeneruje a stáhne aktuální kapitolu jako WAV soubor">
+        ⬇ WAV kapitola
+      </button>
+    </div>
+  </section>
+
+  <!-- Native HTMLAudioElements required for iOS AVAudioSessionCategoryPlayback & Lock Screen -->
+  <audio id="tts-main-audio" playsinline preload="auto" hidden></audio>
+  <audio id="tts-keepalive-audio" playsinline loop preload="auto" hidden></audio>
+
+  <!-- Dialog 1: WebGPU Model & Browser Disk Cache -->
+  <dialog id="dialog-model" class="app-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h2>Model ZONOS3-Mini (WebGPU &amp; Disková cache)</h2>
+        <button type="button" id="btn-close-dialog-model" class="btn ghost btn-xs">✕</button>
+      </div>
+
+      <div class="field-row">
+        <label for="model-mode-select">Režim syntézy řeči</label>
+        <select id="model-mode-select">
+          <option value="webgpu">Lokálně v prohlížeči přes WebGPU (bez serveru – vhodné pro GitHub Pages)</option>
+          <option value="remote">Připojit ke vzdálenému / LAN serveru ZONOS3-Mini (pro starší telefony bez WebGPU)</option>
+        </select>
+      </div>
+
+      <div id="model-webgpu-panel">
+        <div id="webgpu-probe-box" class="info-banner">Kontroluji podporu WebGPU…</div>
+        <div id="cache-status-box" class="info-banner">Kontroluji diskovou cache prohlížeče…</div>
+
+        <div class="field-row">
+          <label for="input-models-url">Zdroj vah WebGPU modelu (`zonos3-web-v1`)</label>
+          <input type="url" id="input-models-url" value="https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/web/">
+          <span class="muted small">Při prvním načtení se stáhne ~1,0 GB (`backbone` + `zac`) přímo do trvalé diskové Cache Storage prohlížeče (`zonos3-web-models-v6`).</span>
+        </div>
+      </div>
+
+      <div id="model-remote-panel" hidden>
+        <div class="field-row">
+          <label for="input-remote-url">Adresa běžícího ZONOS3-Mini serveru (např. Mac v LAN / Tailscale)</label>
+          <input type="url" id="input-remote-url" value="http://127.0.0.1:1919">
+        </div>
+      </div>
+
+      <div id="model-progress-wrap" class="progress-wrap" hidden>
+        <div class="progress-track">
+          <div id="model-progress-bar" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="model-progress-text" class="muted small">Připravuji stahování…</div>
+      </div>
+
+      <div class="dialog-grid-2">
+        <div class="field-row">
+          <label for="input-lookahead">Počet bloků generovaných dopředu (lookahead)</label>
+          <input type="number" id="input-lookahead" min="1" max="30" value="6">
+        </div>
+        <div class="field-row checkbox-row">
+          <label>
+            <input type="checkbox" id="chk-wake-lock" checked>
+            Nevypínat automaticky obrazovku během generování (Wake Lock)
+          </label>
+        </div>
+      </div>
+
+      <div class="dialog-footer">
+        <button type="button" id="btn-init-model" class="btn primary">⚡ Načíst / Připravit model ZONOS3-Mini</button>
+        <button type="button" id="btn-clear-model-cache" class="btn ghost">🗑 Vymazat model z diskové cache</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Dialog 2: Project Voice Profiles & Custom Pronunciation Dictionary -->
+  <dialog id="dialog-profiles" class="app-dialog dialog-wide">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h2>Profily hlasu &amp; Uživatelský slovník</h2>
+        <button type="button" id="btn-close-dialog-profiles" class="btn ghost btn-xs">✕</button>
+      </div>
+
+      <div class="profile-toolbar">
+        <ul id="modal-profile-list" class="profile-chip-list"></ul>
+        <div class="profile-toolbar-btns">
+          <button type="button" id="btn-new-profile" class="btn secondary btn-xs">+ Duplikovat</button>
+          <button type="button" id="btn-import-profile" class="btn ghost btn-xs">📥 Import JSON</button>
+          <input type="file" id="file-profile-json" accept=".json,application/json" hidden>
+          <button type="button" id="btn-export-profile" class="btn ghost btn-xs">📤 Export JSON</button>
+          <button type="button" id="btn-reset-presets" class="btn ghost btn-xs">↺ Obnovit výchozí z projektu</button>
+        </div>
+      </div>
+
+      <div class="dialog-grid-3">
+        <div class="field-row">
+          <label for="pf-name">Název profilu</label>
+          <input type="text" id="pf-name">
+        </div>
+        <div class="field-row">
+          <label for="pf-speaker-mode">Zdroj hlasu</label>
+          <select id="pf-speaker-mode">
+            <option value="builtin">Vestavěný hlas ZONOS3</option>
+            <option value="clone">Klonování z referenční nahrávky</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label for="pf-speaker-id">Vestavěný hlas (nebo záloha)</label>
+          <select id="pf-speaker-id"></select>
+        </div>
+      </div>
+
+      <div class="dialog-grid-3">
+        <div class="field-row">
+          <label for="pf-cond-mode">Režim přenosu hlasu</label>
+          <select id="pf-cond-mode">
+            <option value="auto">Automaticky (embedding při úpravě barvy / klonování)</option>
+            <option value="embedding">Speaker embedding (192D — doporučeno)</option>
+            <option value="reference" disabled>Referenční prefix (ve web-app zakázáno — vyžaduje ~2,8 GB)</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label for="pf-language">Jazyk předčítání</label>
+          <select id="pf-language"></select>
+        </div>
+        <div class="field-row">
+          <label for="pf-ref-upload">Referenční audio pro klonování (.wav / .mp3 / .m4a)</label>
+          <input type="file" id="pf-ref-upload" accept="audio/*,.wav,.mp3,.m4a,.ogg">
+          <span id="pf-ref-status" class="muted small"></span>
+        </div>
+      </div>
+
+      <div class="dialog-grid-4">
+        <div class="field-row">
+          <label for="pf-temperature">Temperature</label>
+          <input type="number" id="pf-temperature" step="0.05" min="0" max="1.5" value="0.55">
+        </div>
+        <div class="field-row">
+          <label for="pf-top-p">Top-P</label>
+          <input type="number" id="pf-top-p" step="0.02" min="0.1" max="1.0" value="0.72">
+        </div>
+        <div class="field-row">
+          <label for="pf-min-words">Min. slov v bloku</label>
+          <input type="number" id="pf-min-words" min="10" max="160" value="52">
+        </div>
+        <div class="field-row">
+          <label for="pf-max-chars">Max. znaků v bloku</label>
+          <input type="number" id="pf-max-chars" min="160" max="1400" value="720">
+        </div>
+      </div>
+
+      <div class="dialog-grid-3">
+        <div class="field-row checkbox-row">
+          <label><input type="checkbox" id="pf-laci" checked> LACI zarovnání (proti přeskakování slov)</label>
+        </div>
+        <div class="field-row checkbox-row">
+          <label><input type="checkbox" id="pf-norm-lufs" checked> Srovnávat hlasitost bloků (LUFS)</label>
+        </div>
+        <div class="field-row">
+          <label for="pf-target-lufs">Cílová hlasitost (LUFS)</label>
+          <input type="number" id="pf-target-lufs" step="0.5" min="-26" max="-13" value="-18.0">
+        </div>
+      </div>
+
+      <details class="steering-details" open>
+        <summary>Posuvníky barvy hlasu a hereckého přednesu (`controls`)</summary>
+        <div id="pf-controls-grid" class="controls-grid"></div>
+      </details>
+
+      <div class="sample-box">
+        <label for="pf-test-text">Testovací úryvek profilu</label>
+        <textarea id="pf-test-text" rows="3"></textarea>
+        <div class="sample-actions">
+          <button type="button" id="btn-test-profile" class="btn secondary btn-sm">▶ Přehrát testovací vzorek</button>
+          <audio id="sample-preview-audio" controls hidden></audio>
+        </div>
+      </div>
+
+      <div class="dialog-footer">
+        <button type="button" id="btn-save-profile" class="btn primary">💾 Uložit a použít tento profil</button>
+        <button type="button" id="btn-delete-profile" class="btn ghost">Smazat profil</button>
+      </div>
+
+      <hr class="divider">
+
+      <h3>Uživatelský slovník výslovnosti</h3>
+      <div class="dict-add-bar">
+        <input type="text" id="dict-pattern" placeholder="Hledaný výraz (např. Wi-Fi)">
+        <input type="text" id="dict-replacement" placeholder="Jak vyslovit (např. wajfaj)">
+        <select id="dict-match-type">
+          <option value="word">Celé slovo</option>
+          <option value="phrase">Fráze</option>
+          <option value="regex">Regex</option>
+        </select>
+        <button type="button" id="btn-add-dict" class="btn secondary btn-sm">+ Přidat</button>
+      </div>
+      <div id="dict-list" class="dict-list"></div>
+    </div>
+  </dialog>
+
+  <!-- Dialog 3: Saved Books Library -->
+  <dialog id="dialog-library" class="app-dialog">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h2>Uložené EPUB knihy v prohlížeči</h2>
+        <button type="button" id="btn-close-dialog-library" class="btn ghost btn-xs">✕</button>
+      </div>
+      <p class="muted small">
+        Nahrané knihy i rozečtená pozice zůstávají uloženy lokálně v IndexedDB vašeho prohlížeče.
+      </p>
+      <div id="library-list" class="library-list"></div>
+      <div class="dialog-footer">
+        <button type="button" id="btn-clear-audio-cache" class="btn ghost btn-sm">🧹 Vyčistit vygenerovanou audio cache bloků</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

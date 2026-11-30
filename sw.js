@@ -1,0 +1,86 @@
+// Relative-path Service Worker for GitHub Pages & iOS Home-Screen PWA.
+// Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
+// persistent model weight cache ('zonos3-web-models-*').
+
+const SHELL_CACHE = 'epub-zonos-shell-v3';
+const SHELL_ASSETS = [
+  './',
+  './index.html',
+  './styles.css',
+  './manifest.webmanifest',
+  './icons/icon.svg',
+  './presets/profiles.json',
+  './presets/dictionary.json',
+  './js/app.js',
+  './js/storage.js',
+  './js/epub.js',
+  './js/text-norm.js',
+  './js/audio-norm.js',
+  './js/zonos-engine.js',
+  './js/ios-player.js',
+  './web-engine/engine.js',
+  './web-engine/worker.js',
+  './web-engine/codec-worker.js',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((cache) =>
+      cache.addAll(SHELL_ASSETS.map((u) => new Request(u, { cache: 'reload' })))
+    )
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith('epub-zonos-shell-') && k !== SHELL_CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  // Leave cross-origin requests (e.g. Hugging Face model shards, remote ZONOS server) untouched
+  // so worker.js manages 'zonos3-web-models-v6' directly with streaming progress.
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/v2/')) return;
+
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((c) => c.put('./index.html', copy));
+          }
+          return res;
+        })
+        .catch(async () => (await caches.match('./index.html')) || (await caches.match('./')))
+    );
+    return;
+  }
+
+  event.respondWith(
+    caches.open(SHELL_CACHE).then(async (cache) => {
+      const cached = await cache.match(request);
+      const networkFetch = fetch(request)
+        .then((res) => {
+          if (res.ok) cache.put(request, res.clone());
+          return res;
+        })
+        .catch(() => cached);
+      return cached || networkFetch;
+    })
+  );
+});

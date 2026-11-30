@@ -1,0 +1,1213 @@
+// Main UI controller for EPUB Čtečka & ZONOS3-Mini WebGPU (GitHub Pages & iOS PWA ready).
+
+import { concatenateWavBuffers, processChunkWav } from './audio-norm.js';
+import { parseEpubBuffer } from './epub.js';
+import { AudiobookPlayer, isIOSDevice } from './ios-player.js';
+import {
+  clearAllAudioCache,
+  clearModelDiskCache,
+  countChapterCachedChunks,
+  deleteBookRecord,
+  deleteDictionaryEntry,
+  deleteUserProfile,
+  getBookRecord,
+  getSetting,
+  inspectModelDiskCache,
+  listBookSummaries,
+  loadDictionaryWithPresets,
+  loadProfilesWithPresets,
+  resetPresetsToDefaults,
+  saveBookRecord,
+  saveDictionaryEntry,
+  saveUserProfile,
+  setSetting,
+  updateBookProgress,
+} from './storage.js';
+import { buildChapterChunks, normalizeTextForTts, SUPPORTED_UI_LANGUAGES } from './text-norm.js';
+import { computeProfileSignature, DEFAULT_HF_WEB_MODELS_URL, ZonosBrowserEngine } from './zonos-engine.js';
+
+const $ = (sel) => document.querySelector(sel);
+
+const CURATED_STEERING_CONTROLS = [
+  { id: 'pitch.pitch', label: 'Výška hlasu (pitch)', min: -2.5, max: 2.5, step: 0.05 },
+  { id: 'pitch.pitch_range', label: 'Rozsah intonace (range)', min: -2.0, max: 2.0, step: 0.05 },
+  { id: 'identity.age', label: 'Věk hlasu (mladší ↔ starší)', min: -2.5, max: 2.5, step: 0.05 },
+  { id: 'identity.gender', label: 'Pohlaví (mužský ↔ ženský)', min: -2.5, max: 2.5, step: 0.05 },
+  { id: 'texture.deep', label: 'Hloubka (texture.deep)', min: 0, max: 4.0, step: 0.05 },
+  { id: 'texture.husky', label: 'Zastřený / sexy (husky)', min: 0, max: 4.0, step: 0.05 },
+  { id: 'texture.soft', label: 'Jemnost (texture.soft)', min: 0, max: 4.0, step: 0.05 },
+  { id: 'texture.authoritative', label: 'Autorita / charisma', min: 0, max: 4.0, step: 0.05 },
+  { id: 'room.clean', label: 'Studiová čistota (room)', min: -2.0, max: 4.0, step: 0.05 },
+  { id: 'expressive.expressive', label: 'Herecký výraz (expressive)', min: -4.0, max: 6.0, step: 0.05 },
+  { id: 'delivery.tempo', label: 'Tempo čtení (delivery.tempo)', min: -2.0, max: 2.0, step: 0.05 },
+  { id: 'delivery.conversational', label: 'Čtený ↔ hovorový projev', min: -3.0, max: 3.0, step: 0.05 },
+  { id: 'disfluency.disfluent', label: 'Plynulost (− = bez záseků)', min: -4.0, max: 4.0, step: 0.05 },
+  { id: 'mood.clarity', label: 'Zřetelnost (mood.clarity)', min: -2.0, max: 2.0, step: 0.05 },
+  { id: 'mood.articulation', label: 'Artikulace (mood.articulation)', min: -2.0, max: 2.0, step: 0.05 },
+  { id: 'emotions.cute', label: 'Anime / roztomilost (cute)', min: 0, max: 3.0, step: 0.05 },
+];
+
+const BUILTIN_FALLBACK_SPEAKERS = [
+  { id: 'default_43a38d87b562b77a', label: 'BritishFemale (sametový alt)' },
+  { id: 'default_3765f0d1140c05c0', label: 'Rupert en British M 1 (hluboký baryton)' },
+  { id: 'default_c5e098c322aae901', label: 'Sakura en anime F 1 (anime dívčí)' },
+  { id: 'default_853b30a7338f306e', label: 'AmericanFemale' },
+  { id: 'default_7fe076568a17f68e', label: 'AmericanMale' },
+  { id: 'default_b78b28baf5c31a1d', label: 'Imogen en British F 1' },
+  { id: 'default_3c00e421e684f949', label: 'Thaddeus en announcer M 1' },
+  { id: 'default_09d206a5b067ae71', label: 'Liesel de F 1' },
+  { id: 'default_ec650ef042ed1f14', label: 'Wolfgang de M 1' },
+  { id: 'default_792987ff6236e50d', label: 'Ginevra it F 1' },
+  { id: 'default_ccb71e6596453e72', label: 'Lorenzo it M 1' },
+  { id: 'default_517319c805b927e9', label: 'Gaspard fr M 1' },
+];
+
+const DEMO_BOOK = {
+  id: 'demo-stanice-liberty',
+  title: 'Stanice Liberty (Ukázka)',
+  author: 'Ukázková kapitola pro test čtečky',
+  language: 'cs',
+  coverDataUrl: null,
+  totalWords: 220,
+  chapters: [
+    {
+      index: 0,
+      href: 'demo-ch1.xhtml',
+      title: 'Kapitola 1 – Lagrangeův bod 4',
+      wordCount: 145,
+      blocks: [
+        { type: 'heading', tag: 'h1', text: 'STANICE LIBERTY' },
+        {
+          type: 'p',
+          tag: 'p',
+          text: 'Dne 15. března 2026 v 6:14 palubního času zakotvil raketoplán u dokovacího prstence v Lagrangeově bodě 4 na oběžné dráze Země.',
+        },
+        {
+          type: 'p',
+          tag: 'p',
+          text: 'Eric vstoupil do soukromé konferenční místnosti o něco dřív, nadmíru zvědavý na důvod schůzky, na niž byl povolán. Ani admirálka neznala nic víc než místo setkání a rozkaz, aby tam byl včas.',
+        },
+        {
+          type: 'p',
+          tag: 'p',
+          text: 'Po několika minutách k němu přistoupil neznámý muž. „Kapitáne,“ oslovil ho a posadil se naproti němu, „děkuji, že jste mě přijal tak narychlo.“',
+        },
+        {
+          type: 'p',
+          tag: 'p',
+          text: '„Měl jsem snad na vybranou, pane?“ opáčil Eric klidně. „Říkejte mi Gordon, kapitáne,“ usmál se cizinec. „Tak tedy Gordone, předpokládám, že bychom mohli přejít rovnou k záležitosti, která nás sem svedla.“',
+        },
+      ],
+    },
+    {
+      index: 1,
+      href: 'demo-ch2.xhtml',
+      title: 'Kapitola 2 – Hluboký vesmír',
+      wordCount: 75,
+      blocks: [
+        { type: 'heading', tag: 'h2', text: 'HLUBOKÝ VESMÍR' },
+        {
+          type: 'p',
+          tag: 'p',
+          text: 'Za pancéřovým průzorem stanice se pomalu otáčela modrobílá polokoule Země ve vzdálenosti 384 400 kilometrů. Všechny palubní systémy hlásily 100 % připravenost k odletu.',
+        },
+        {
+          type: 'p',
+          tag: 'p',
+          text: 'Kliknutím na libovolný odstavec v knize můžete okamžitě zahájit předčítání od vybraného místa, nebo si celou kapitolu přednačíst do mezipaměti pro poslech se zamknutou obrazovkou na iOS.',
+        },
+      ],
+    },
+  ],
+};
+
+const state = {
+  themes: ['sepia', 'light', 'dark'],
+  themeIndex: 0,
+  fontSizePx: 19,
+  profiles: [],
+  activeProfileId: null,
+  editingProfileId: null,
+  dictionary: [],
+  book: null,
+  chapterIndex: 0,
+  chunks: [],
+  activeChunkIndex: 0,
+};
+
+const zonos = new ZonosBrowserEngine();
+let player = null;
+
+// ------------------------------------------------------------------ Helpers
+function toast(message, kind = 'info') {
+  const wrap = $('#toast-container');
+  const el = document.createElement('div');
+  el.className = `toast toast-${kind}`;
+  el.textContent = message;
+  wrap.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('fade-out');
+    setTimeout(() => el.remove(), 260);
+  }, 4200);
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb.toFixed(0)} MB`;
+}
+
+function getActiveProfile() {
+  return state.profiles.find((p) => p.id === state.activeProfileId) || state.profiles[0] || null;
+}
+
+function getEditingProfile() {
+  return state.profiles.find((p) => p.id === state.editingProfileId) || getActiveProfile();
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+async function hashArrayBufferHex(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+// ------------------------------------------------------------------ Service Worker Registration
+async function registerServiceWorker() {
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    try {
+      await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    } catch (err) {
+      console.warn('Registrace Service Workeru přeskočena:', err);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Theme & Typography
+function applyTheme(themeName) {
+  document.documentElement.dataset.theme = themeName;
+  const idx = state.themes.indexOf(themeName);
+  if (idx >= 0) state.themeIndex = idx;
+  setSetting('theme', themeName).catch(() => {});
+}
+
+function applyFontSize(px) {
+  state.fontSizePx = Math.max(15, Math.min(28, px));
+  document.documentElement.style.setProperty('--reader-font-size', `${state.fontSizePx}px`);
+  setSetting('fontSizePx', state.fontSizePx).catch(() => {});
+}
+
+// ------------------------------------------------------------------ Model & Disk Cache UI
+async function refreshModelModalStats() {
+  const probeBox = $('#webgpu-probe-box');
+  const cacheBox = $('#cache-status-box');
+
+  const [gpu, cache] = await Promise.all([zonos.probeWebGpuSupport(), inspectModelDiskCache()]);
+
+  if (gpu.supported) {
+    probeBox.className = 'info-banner ok';
+    probeBox.textContent = `WebGPU připraveno: ${gpu.description || gpu.vendor || 'GPU adaptér'} (max buffer ${gpu.maxStorageBufferMB} MB).`;
+  } else {
+    probeBox.className = 'info-banner warn';
+    probeBox.textContent = `${gpu.reason} Můžete případně přepnout níže na vzdálený server ZONOS3-Mini v lokální síti.`;
+  }
+
+  const persistLabel = cache.persisted ? 'trvalé úložiště aktivní' : 'standardní kvóta prohlížeče';
+  const quotaLabel = cache.quotaBytes ? ` · volná kvóta cca ${formatBytes(cache.quotaBytes - (cache.usageBytes || 0))}` : '';
+
+  if (cache.hasCachedShards) {
+    cacheBox.className = 'info-banner ok';
+    cacheBox.textContent = `Model je uložen v diskové cache prohlížeče (${formatBytes(cache.cachedBytes)}, ${cache.shardCount} souborů, ${persistLabel}${quotaLabel}). Při dalším spuštění se nestahuje ze sítě!`;
+  } else {
+    cacheBox.className = 'info-banner';
+    cacheBox.textContent = `Model zatím není v diskové cache prohlížeče (~1,0 GB při prvním stažení z Hugging Face, poté zůstane uložen na disku; ${persistLabel}${quotaLabel}).`;
+  }
+
+  updateModelHeaderBadge(cache.hasCachedShards);
+}
+
+function updateModelHeaderBadge(hasCached = false) {
+  const pill = $('#model-status-pill');
+  const st = zonos.getStatus();
+  if (st.ready) {
+    pill.className = 'status-pill ready';
+    pill.textContent = st.mode === 'remote' ? 'ZONOS3: Server připojen' : 'WebGPU: Připraveno';
+  } else if (st.loading) {
+    pill.className = 'status-pill loading';
+    pill.textContent = 'WebGPU: Načítám…';
+  } else if (hasCached) {
+    pill.className = 'status-pill cached';
+    pill.textContent = 'WebGPU: V cache (klikněte)';
+  } else {
+    pill.className = 'status-pill idle';
+    pill.textContent = 'WebGPU: Nenačteno';
+  }
+}
+
+// ------------------------------------------------------------------ Book Rendering & Chunk Mapping
+async function openParsedBook(bookObj, { saveToDb = false, epubBuffer = null, initialChapter = 0, initialChunk = 0 } = {}) {
+  if (player?.playing) player.pause();
+
+  state.book = bookObj;
+  state.chapterIndex = Math.max(0, Math.min(initialChapter, bookObj.chapters.length - 1));
+  state.activeChunkIndex = Math.max(0, initialChunk);
+
+  if (saveToDb && epubBuffer) {
+    await saveBookRecord({
+      id: bookObj.id,
+      title: bookObj.title,
+      author: bookObj.author,
+      language: bookObj.language,
+      coverDataUrl: bookObj.coverDataUrl,
+      chapterCount: bookObj.chapters.length,
+      totalWords: bookObj.totalWords,
+      currentChapter: state.chapterIndex,
+      currentChunk: state.activeChunkIndex,
+      epubBytes: epubBuffer,
+    });
+  }
+  await setSetting('lastBookId', bookObj.id);
+
+  $('#book-header-title').textContent = bookObj.title;
+  $('#empty-reader-state').hidden = true;
+  $('#reader-article').hidden = false;
+  $('#player-bar').hidden = false;
+
+  renderToc();
+  await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+}
+
+function renderToc() {
+  const book = state.book;
+  if (!book) return;
+  $('#toc-book-title').textContent = book.title;
+  $('#toc-book-author').textContent = `${book.author} · ${book.chapters.length} kapitol`;
+  const coverImg = $('#toc-book-cover');
+  if (book.coverDataUrl) {
+    coverImg.src = book.coverDataUrl;
+    coverImg.hidden = false;
+  } else {
+    coverImg.hidden = true;
+  }
+
+  const list = $('#toc-chapter-list');
+  list.innerHTML = '';
+  book.chapters.forEach((ch, idx) => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `toc-item ${idx === state.chapterIndex ? 'active' : ''}`;
+    btn.innerHTML = `<span class="toc-num">${idx + 1}.</span><span class="toc-title"></span><span class="toc-words">${ch.wordCount} slov</span>`;
+    btn.querySelector('.toc-title').textContent = ch.title;
+    btn.addEventListener('click', async () => {
+      $('#toc-drawer').classList.remove('open');
+      const wasPlaying = player.playing;
+      if (wasPlaying) player.pause();
+      state.chapterIndex = idx;
+      await renderActiveChapter({ startChunkIndex: 0 });
+      if (wasPlaying) await player.play(0);
+    });
+    li.appendChild(btn);
+    list.appendChild(li);
+  });
+}
+
+async function renderActiveChapter({ startChunkIndex = 0 } = {}) {
+  const book = state.book;
+  if (!book) return;
+  const chapter = book.chapters[state.chapterIndex];
+  const profile = getActiveProfile();
+
+  state.chunks = buildChapterChunks(chapter.blocks, profile, state.dictionary, book.language);
+  state.activeChunkIndex = Math.max(0, Math.min(startChunkIndex, Math.max(0, state.chunks.length - 1)));
+
+  // Map each blockIndex -> first chunkIndex containing it
+  const blockToChunk = new Map();
+  state.chunks.forEach((ck) => {
+    for (const bIdx of ck.blockIndices) {
+      if (!blockToChunk.has(bIdx)) blockToChunk.set(bIdx, ck.index);
+    }
+  });
+
+  $('#chapter-kicker').textContent = `Kapitola ${state.chapterIndex + 1} z ${book.chapters.length}`;
+  $('#chapter-heading').textContent = chapter.title;
+  $('#chapter-meta').textContent = `${chapter.wordCount} slov · ${state.chunks.length} hlasových bloků`;
+
+  const container = $('#chapter-blocks');
+  container.innerHTML = '';
+
+  chapter.blocks.forEach((block, bIdx) => {
+    // Avoid duplicating exact chapter title if the first block is identical to chapter.title
+    if (bIdx === 0 && block.type === 'heading' && block.text.trim() === chapter.title.trim()) {
+      return;
+    }
+    const el = document.createElement(block.type === 'heading' ? 'h3' : block.type === 'quote' ? 'blockquote' : 'p');
+    el.className = `reader-block reader-${block.type}`;
+    el.dataset.blockIndex = String(bIdx);
+    el.textContent = block.text;
+    el.title = 'Kliknutím spustíte čtení od tohoto odstavce';
+    el.addEventListener('click', async () => {
+      const targetChunk = blockToChunk.get(bIdx) ?? 0;
+      await player.play(targetChunk);
+    });
+    container.appendChild(el);
+  });
+
+  $('#btn-prev-chapter').disabled = state.chapterIndex <= 0;
+  $('#btn-next-chapter').disabled = state.chapterIndex >= book.chapters.length - 1;
+
+  // Update TOC highlight
+  document.querySelectorAll('.toc-item').forEach((btn, idx) => {
+    btn.classList.toggle('active', idx === state.chapterIndex);
+  });
+
+  player.setContext({
+    book,
+    chapterIndex: state.chapterIndex,
+    chunks: state.chunks,
+    chunkIndex: state.activeChunkIndex,
+    profile,
+  });
+
+  highlightChunkBlocks(state.activeChunkIndex, { scroll: false });
+  updatePlayerChunkUI();
+  await refreshChapterCacheBadge();
+
+  if (book.id !== DEMO_BOOK.id) {
+    updateBookProgress(book.id, state.chapterIndex, state.activeChunkIndex).catch(() => {});
+  }
+}
+
+function highlightChunkBlocks(chunkIndex, { scroll = true } = {}) {
+  state.activeChunkIndex = chunkIndex;
+  const chunk = state.chunks[chunkIndex];
+  const activeSet = new Set(chunk?.blockIndices || []);
+  let firstActiveEl = null;
+
+  document.querySelectorAll('.reader-block').forEach((el) => {
+    const bIdx = Number(el.dataset.blockIndex);
+    const isActive = activeSet.has(bIdx);
+    el.classList.toggle('is-speaking', isActive);
+    if (isActive && !firstActiveEl) firstActiveEl = el;
+  });
+
+  if (scroll && firstActiveEl) {
+    const rect = firstActiveEl.getBoundingClientRect();
+    const viewH = window.innerHeight || document.documentElement.clientHeight;
+    if (rect.top < 90 || rect.bottom > viewH - 130) {
+      firstActiveEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+  updatePlayerChunkUI();
+}
+
+function updatePlayerChunkUI() {
+  const total = state.chunks.length;
+  const cur = total ? state.activeChunkIndex + 1 : 0;
+  const chNum = state.book ? `${state.chapterIndex + 1}/${state.book.chapters.length}` : '–';
+  $('#player-chunk-label').textContent = `Kap. ${chNum} · Blok ${cur}/${total}`;
+  $('#btn-play-pause').textContent = player?.playing ? '⏸ Pozastavit' : '▶ Přehrát';
+  $('#btn-play-pause').classList.toggle('is-playing', Boolean(player?.playing));
+}
+
+async function refreshChapterCacheBadge() {
+  const badge = $('#player-cache-badge');
+  if (!state.book || !state.chunks.length) {
+    badge.textContent = '';
+    return;
+  }
+  const profile = getActiveProfile();
+  const sig = computeProfileSignature(profile);
+  const cachedCount = await countChapterCachedChunks(
+    state.book.id,
+    state.chapterIndex,
+    state.chunks.length,
+    sig
+  );
+  badge.textContent = `V cache: ${cachedCount}/${state.chunks.length}`;
+  badge.classList.toggle('is-complete', cachedCount === state.chunks.length && state.chunks.length > 0);
+}
+
+// ------------------------------------------------------------------ Profiles & Dictionary Modal
+function populateLanguageSelect() {
+  const sel = $('#pf-language');
+  sel.innerHTML = '';
+  for (const lang of SUPPORTED_UI_LANGUAGES) {
+    const opt = document.createElement('option');
+    opt.value = lang.code;
+    opt.textContent = lang.label;
+    sel.appendChild(opt);
+  }
+}
+
+function populateSpeakerSelect(selectedId = '') {
+  const sel = $('#pf-speaker-id');
+  const speakers = zonos.speakers.length ? zonos.speakers : BUILTIN_FALLBACK_SPEAKERS;
+  sel.innerHTML = '';
+  for (const sp of speakers) {
+    const opt = document.createElement('option');
+    opt.value = sp.id;
+    opt.textContent = sp.label || sp.id;
+    sel.appendChild(opt);
+  }
+  if (selectedId && Array.from(sel.options).some((o) => o.value === selectedId)) {
+    sel.value = selectedId;
+  }
+}
+
+function renderProfileSelectors() {
+  const quick = $('#select-profile-quick');
+  quick.innerHTML = '';
+  for (const p of state.profiles) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name;
+    quick.appendChild(opt);
+  }
+  if (state.activeProfileId) quick.value = state.activeProfileId;
+
+  const ul = $('#modal-profile-list');
+  ul.innerHTML = '';
+  for (const p of state.profiles) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `profile-chip ${p.id === state.editingProfileId ? 'active' : ''}`;
+    btn.textContent = p.name + (p.id === state.activeProfileId ? ' ✓' : '');
+    btn.addEventListener('click', () => {
+      state.editingProfileId = p.id;
+      renderProfileSelectors();
+      loadProfileIntoForm(p);
+    });
+    li.appendChild(btn);
+    ul.appendChild(li);
+  }
+}
+
+function renderControlSliders(controlsObj = {}) {
+  const grid = $('#pf-controls-grid');
+  grid.innerHTML = '';
+  for (const item of CURATED_STEERING_CONTROLS) {
+    const val = Number(controlsObj[item.id] ?? 0);
+    const wrap = document.createElement('div');
+    wrap.className = 'ctrl-field';
+    wrap.innerHTML = `
+      <label><span>${item.label}</span><strong class="ctrl-val">${val.toFixed(2)}</strong></label>
+      <input type="range" min="${item.min}" max="${item.max}" step="${item.step}" value="${val}" data-ctrl-id="${item.id}">
+    `;
+    const input = wrap.querySelector('input');
+    const pill = wrap.querySelector('.ctrl-val');
+    input.addEventListener('input', () => {
+      pill.textContent = Number(input.value).toFixed(2);
+    });
+    grid.appendChild(wrap);
+  }
+}
+
+function loadProfileIntoForm(prof) {
+  if (!prof) return;
+  $('#pf-name').value = prof.name || '';
+  $('#pf-speaker-mode').value = prof.speaker_mode || 'builtin';
+  populateSpeakerSelect(prof.speaker_id || '');
+  $('#pf-cond-mode').value =
+    prof.conditioning_mode === 'reference' ? 'embedding' : (prof.conditioning_mode || 'auto');
+  $('#pf-language').value = prof.language || 'cs';
+  $('#pf-temperature').value = Number(prof.temperature ?? 0.55);
+  $('#pf-top-p').value = Number(prof.top_p ?? 0.72);
+  $('#pf-laci').checked = Boolean(prof.laci);
+  $('#pf-min-words').value = Number(prof.min_chunk_words ?? 48);
+  $('#pf-max-chars').value = Number(prof.max_chunk_chars ?? 680);
+  $('#pf-target-lufs').value = Number(prof.target_lufs ?? -18.0);
+  $('#pf-norm-lufs').checked = prof.normalize_chunk_loudness !== false;
+  $('#pf-test-text').value =
+    prof.test_text ||
+    'Dne 15. března 2026 v 6:14 vyšlo slunce a kniha stála přesně 249 Kč. Toto je zkouška hlasového profilu ve WebGPU.';
+
+  const refStatus = $('#pf-ref-status');
+  if (prof.reference_audio_base64) {
+    refStatus.textContent = `Nahrán vzorek: ${prof.reference_audio_filename || 'reference.wav'}`;
+  } else if (prof.speaker_mode === 'clone') {
+    refStatus.textContent = `Vzorek (${prof.reference_audio_filename || 'WAV'}) zatím není nahrán v prohlížeči — nahrajte soubor níže.`;
+  } else {
+    refStatus.textContent = 'Volitelné (pouze pro režim Klonování z nahrávky).';
+  }
+
+  renderControlSliders(prof.controls || {});
+}
+
+function collectProfileFromForm(baseProf) {
+  const controls = { ...(baseProf?.controls || {}) };
+  document.querySelectorAll('#pf-controls-grid input[data-ctrl-id]').forEach((inp) => {
+    const key = inp.dataset.ctrlId;
+    const val = Number(inp.value);
+    if (Math.abs(val) < 1e-6) delete controls[key];
+    else controls[key] = Number(val.toFixed(2));
+  });
+
+  return {
+    ...baseProf,
+    id: baseProf?.id || `prof-${crypto.randomUUID().slice(0, 8)}`,
+    name: $('#pf-name').value.trim() || 'Vlastní profil',
+    speaker_mode: $('#pf-speaker-mode').value,
+    speaker_id: $('#pf-speaker-id').value || null,
+    conditioning_mode:
+      $('#pf-cond-mode').value === 'reference' ? 'embedding' : ($('#pf-cond-mode').value || 'auto'),
+    language: $('#pf-language').value || 'cs',
+    temperature: Number($('#pf-temperature').value) || 0.55,
+    top_p: Number($('#pf-top-p').value) || 0.72,
+    laci: $('#pf-laci').checked,
+    min_chunk_words: Number($('#pf-min-words').value) || 48,
+    max_chunk_chars: Number($('#pf-max-chars').value) || 680,
+    target_lufs: Number($('#pf-target-lufs').value) || -18.0,
+    normalize_chunk_loudness: $('#pf-norm-lufs').checked,
+    test_text: $('#pf-test-text').value,
+    controls,
+  };
+}
+
+function renderDictionaryList() {
+  const container = $('#dict-list');
+  container.innerHTML = '';
+  if (!state.dictionary.length) {
+    container.innerHTML = '<p class="muted small">Žádná pravidla ve slovníku.</p>';
+    return;
+  }
+  for (const entry of state.dictionary) {
+    const row = document.createElement('div');
+    row.className = 'dict-row';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = Boolean(entry.enabled);
+    chk.addEventListener('change', async () => {
+      entry.enabled = chk.checked;
+      await saveDictionaryEntry(entry);
+      if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    });
+
+    const txt = document.createElement('span');
+    txt.className = 'dict-text';
+    txt.textContent = `${entry.pattern} → "${entry.replacement}" (${entry.match_type})`;
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'btn-icon-sm';
+    del.textContent = '✕';
+    del.title = 'Smazat pravidlo';
+    del.addEventListener('click', async () => {
+      await deleteDictionaryEntry(entry.id);
+      state.dictionary = await loadDictionaryWithPresets();
+      renderDictionaryList();
+      if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    });
+
+    row.append(chk, txt, del);
+    container.appendChild(row);
+  }
+}
+
+// ------------------------------------------------------------------ Saved Books Library Modal
+async function renderLibraryModal() {
+  const list = $('#library-list');
+  const books = await listBookSummaries();
+  list.innerHTML = '';
+  if (!books.length) {
+    list.innerHTML = '<p class="muted">V prohlížeči zatím nejsou uloženy žádné nahrané EPUB knihy.</p>';
+    return;
+  }
+
+  for (const b of books) {
+    const card = document.createElement('div');
+    card.className = 'library-card';
+    card.innerHTML = `
+      <div class="library-info">
+        <strong></strong>
+        <span class="muted small"></span>
+      </div>
+      <div class="library-actions">
+        <button type="button" class="btn primary btn-sm btn-open">Otevřít</button>
+        <button type="button" class="btn ghost btn-sm btn-del">Smazat</button>
+      </div>
+    `;
+    card.querySelector('strong').textContent = b.title;
+    card.querySelector('span').textContent =
+      `${b.author} · Kapitola ${(b.currentChapter ?? 0) + 1}/${b.chapterCount} · ${b.totalWords} slov`;
+
+    card.querySelector('.btn-open').addEventListener('click', async () => {
+      const rec = await getBookRecord(b.id);
+      if (!rec?.epubBytes) {
+        toast('Soubor knihy nebyl v databázi nalezen.', 'error');
+        return;
+      }
+      const parsed = await parseEpubBuffer(rec.epubBytes, rec.title);
+      parsed.id = rec.id;
+      $('#dialog-library').close();
+      await openParsedBook(parsed, {
+        saveToDb: false,
+        initialChapter: rec.currentChapter || 0,
+        initialChunk: rec.currentChunk || 0,
+      });
+    });
+
+    card.querySelector('.btn-del').addEventListener('click', async () => {
+      await deleteBookRecord(b.id);
+      await renderLibraryModal();
+      toast('Kniha i její audio mezipaměť byly odstraněny.');
+    });
+
+    list.appendChild(card);
+  }
+}
+
+// ------------------------------------------------------------------ Event Wiring & Initialization
+async function handleEpubFile(file) {
+  if (!file) return;
+  try {
+    toast(`Načítám knihu ${file.name}…`);
+    const buf = await file.arrayBuffer();
+    const hash = await hashArrayBufferHex(buf);
+    const parsed = await parseEpubBuffer(buf, file.name);
+    parsed.id = `book-${hash}`;
+
+    const existing = await getBookRecord(parsed.id);
+    await openParsedBook(parsed, {
+      saveToDb: true,
+      epubBuffer: buf,
+      initialChapter: existing?.currentChapter || 0,
+      initialChunk: existing?.currentChunk || 0,
+    });
+    toast(`Kniha „${parsed.title}“ načtena (${parsed.chapters.length} kapitol).`, 'ok');
+  } catch (err) {
+    console.error(err);
+    toast(err?.message || 'Nepodařilo se načíst EPUB soubor.', 'error');
+  }
+}
+
+function defaultRemoteServerUrl() {
+  if (typeof location === 'undefined') return 'http://127.0.0.1:1919';
+  if (location.hostname.endsWith('.github.io')) return 'http://127.0.0.1:1919';
+  return location.origin;
+}
+
+async function init() {
+  await registerServiceWorker();
+  populateLanguageSelect();
+
+  // Restore user preferences
+  const savedTheme = await getSetting('theme', 'sepia');
+  applyTheme(savedTheme);
+  const savedFont = await getSetting('fontSizePx', 19);
+  applyFontSize(savedFont);
+
+  const savedMode = await getSetting('zonosMode', 'webgpu');
+  const savedModelsUrl = await getSetting('modelsUrl', DEFAULT_HF_WEB_MODELS_URL);
+  const savedRemoteUrl = await getSetting('remoteUrl', defaultRemoteServerUrl());
+  zonos.configure({ mode: savedMode, modelsUrl: savedModelsUrl, remoteUrl: savedRemoteUrl });
+
+  $('#model-mode-select').value = savedMode;
+  $('#input-models-url').value = savedModelsUrl;
+  $('#input-remote-url').value = savedRemoteUrl;
+  $('#model-webgpu-panel').hidden = savedMode !== 'webgpu';
+  $('#model-remote-panel').hidden = savedMode !== 'remote';
+
+  // Load profiles & dictionary
+  state.profiles = await loadProfilesWithPresets();
+  state.dictionary = await loadDictionaryWithPresets();
+  const savedProfId = await getSetting('activeProfileId', null);
+  state.activeProfileId =
+    (savedProfId && state.profiles.some((p) => p.id === savedProfId) && savedProfId) ||
+    state.profiles[0]?.id ||
+    null;
+  state.editingProfileId = state.activeProfileId;
+
+  // Create iOS-aware AudiobookPlayer
+  player = new AudiobookPlayer({
+    mainAudioEl: $('#tts-main-audio'),
+    keepaliveAudioEl: $('#tts-keepalive-audio'),
+    zonosEngine: zonos,
+    onEvent: async (ev) => {
+      switch (ev.type) {
+        case 'state':
+          updatePlayerChunkUI();
+          break;
+        case 'chunk-active':
+          highlightChunkBlocks(ev.chunkIndex, { scroll: true });
+          if (state.book && state.book.id !== DEMO_BOOK.id) {
+            updateBookProgress(state.book.id, state.chapterIndex, ev.chunkIndex).catch(() => {});
+          }
+          break;
+        case 'synth-start':
+          $('#player-synth-badge').hidden = false;
+          $('#player-synth-badge').textContent = `Syntéza bloku ${ev.chunkIndex + 1}/${ev.totalChunks}…`;
+          break;
+        case 'synth-end':
+          $('#player-synth-badge').hidden = !player.synthesizing;
+          break;
+        case 'chunk-cached':
+          await refreshChapterCacheBadge();
+          break;
+        case 'chapter-ended':
+          state.chapterIndex = ev.nextChapterIndex;
+          await renderActiveChapter({ startChunkIndex: 0 });
+          if (ev.autoPlay !== false) {
+            await player.play(0);
+          }
+          break;
+        case 'book-ended':
+          toast('Dočtena poslední kapitola knihy.', 'ok');
+          break;
+        case 'error':
+          toast(ev.message, 'error');
+          break;
+      }
+    },
+  });
+
+  const savedLookahead = await getSetting('lookaheadCount', isIOSDevice() ? 10 : 5);
+  player.lookaheadCount = Number(savedLookahead);
+  $('#input-lookahead').value = String(player.lookaheadCount);
+
+  const savedWakeLock = await getSetting('keepScreenAwake', true);
+  player.keepScreenAwake = Boolean(savedWakeLock);
+  $('#chk-wake-lock').checked = player.keepScreenAwake;
+
+  renderProfileSelectors();
+  loadProfileIntoForm(getEditingProfile());
+  renderDictionaryList();
+  await refreshModelModalStats();
+
+  // Listen to ZONOS3 WebGPU download/cache progress
+  let startTime = 0;
+  zonos.onProgress((p) => {
+    if (!startTime) startTime = performance.now();
+    $('#model-progress-wrap').hidden = false;
+    const pct = p.total > 0 ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0;
+    $('#model-progress-bar').style.width = `${pct}%`;
+    const fromCacheBytes = Math.max(0, p.loaded - p.fetched);
+    const sourceInfo =
+      p.fetched > 0
+        ? `stahování ze sítě: ${formatBytes(p.fetched)}, z diskové cache: ${formatBytes(fromCacheBytes)}`
+        : `načítání přímo z diskové cache prohlížeče (${formatBytes(fromCacheBytes)})`;
+    $('#model-progress-text').textContent = `${pct} % (${formatBytes(p.loaded)} / ${formatBytes(p.total)}) — ${sourceInfo}`;
+    $('#model-status-pill').textContent = `WebGPU: ${pct} %`;
+  });
+
+  zonos.onEncoderProgress((p) => {
+    const pct = p.total > 0 ? Math.round((p.loaded / p.total) * 100) : 0;
+    toast(`Načítám enkodér hlasu (${p.models.join('+')}): ${pct} %`);
+  });
+
+  zonos.onStateChange(async (st) => {
+    const cache = await inspectModelDiskCache();
+    updateModelHeaderBadge(cache.hasCachedShards);
+    if (st.ready) {
+      populateSpeakerSelect(getEditingProfile()?.speaker_id || '');
+      await refreshModelModalStats();
+    }
+  });
+
+  // Restore last opened book if available
+  const lastBookId = await getSetting('lastBookId', null);
+  if (lastBookId && lastBookId !== DEMO_BOOK.id) {
+    const rec = await getBookRecord(lastBookId);
+    if (rec?.epubBytes) {
+      try {
+        const parsed = await parseEpubBuffer(rec.epubBytes, rec.title);
+        parsed.id = rec.id;
+        await openParsedBook(parsed, {
+          saveToDb: false,
+          initialChapter: rec.currentChapter || 0,
+          initialChunk: rec.currentChunk || 0,
+        });
+      } catch {
+        /* ignore corrupt stored book */
+      }
+    }
+  }
+
+  // ---- Top Bar & Reader Controls ----
+  $('#btn-toggle-toc').addEventListener('click', () => $('#toc-drawer').classList.toggle('open'));
+  $('#btn-close-toc').addEventListener('click', () => $('#toc-drawer').classList.remove('open'));
+
+  $('#btn-reader-theme').addEventListener('click', () => {
+    const next = state.themes[(state.themeIndex + 1) % state.themes.length];
+    applyTheme(next);
+  });
+  $('#btn-font-dec').addEventListener('click', () => applyFontSize(state.fontSizePx - 1));
+  $('#btn-font-inc').addEventListener('click', () => applyFontSize(state.fontSizePx + 1));
+
+  $('#btn-open-epub').addEventListener('click', () => $('#file-epub-input').click());
+  $('#btn-empty-upload').addEventListener('click', () => $('#file-epub-input').click());
+  $('#file-epub-input').addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    if (f) handleEpubFile(f);
+    e.target.value = '';
+  });
+
+  $('#btn-load-demo-book').addEventListener('click', () =>
+    openParsedBook(DEMO_BOOK, { saveToDb: false, initialChapter: 0, initialChunk: 0 })
+  );
+
+  // Drag & drop EPUB anywhere on reader
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const f = Array.from(e.dataTransfer?.files || []).find((file) => /\.epub$/i.test(file.name));
+    if (f) handleEpubFile(f);
+  });
+
+  $('#btn-prev-chapter').addEventListener('click', async () => {
+    if (!state.book || state.chapterIndex <= 0) return;
+    const wasPlaying = player.playing;
+    if (wasPlaying) player.pause();
+    state.chapterIndex -= 1;
+    await renderActiveChapter({ startChunkIndex: 0 });
+    if (wasPlaying) await player.play(0);
+  });
+
+  $('#btn-next-chapter').addEventListener('click', async () => {
+    if (!state.book || state.chapterIndex >= state.book.chapters.length - 1) return;
+    const wasPlaying = player.playing;
+    if (wasPlaying) player.pause();
+    state.chapterIndex += 1;
+    await renderActiveChapter({ startChunkIndex: 0 });
+    if (wasPlaying) await player.play(0);
+  });
+
+  // ---- Player Bar ----
+  $('#btn-play-pause').addEventListener('click', async () => {
+    player.unlockAudioFromGesture();
+    if (player.playing) {
+      player.pause();
+    } else {
+      await player.play();
+    }
+  });
+  $('#btn-prev-chunk').addEventListener('click', () => player.prevChunk());
+  $('#btn-next-chunk').addEventListener('click', () => player.nextChunk());
+
+  $('#select-profile-quick').addEventListener('change', async (e) => {
+    const newId = e.target.value;
+    state.activeProfileId = newId;
+    state.editingProfileId = newId;
+    await setSetting('activeProfileId', newId);
+    renderProfileSelectors();
+    loadProfileIntoForm(getActiveProfile());
+    if (state.book) {
+      const wasPlaying = player.playing;
+      if (wasPlaying) player.pause();
+      await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+      if (wasPlaying) await player.play(state.activeChunkIndex);
+    }
+  });
+
+  $('#select-playback-rate').addEventListener('change', (e) => {
+    player.setPlaybackRate(Number(e.target.value));
+  });
+
+  $('#btn-prebuffer-ios').addEventListener('click', async () => {
+    const btn = $('#btn-prebuffer-ios');
+    if (player.prebufferingChapter) {
+      player.cancelPrebuffer();
+      btn.textContent = '📱 Přednačíst kapitolu (iOS zámek)';
+      return;
+    }
+    player.unlockAudioFromGesture();
+    try {
+      await player.prebufferWholeChapter(({ done, total, completed }) => {
+        if (completed) {
+          btn.textContent = '✓ Kapitola připravena pro uzamčenou obrazovku';
+          toast('Celá kapitola je v cache — můžete zamknout obrazovku iPhonu/iPadu a nerušeně poslouchat!', 'ok');
+          setTimeout(() => {
+            btn.textContent = '📱 Přednačíst kapitolu (iOS zámek)';
+          }, 4000);
+        } else {
+          btn.textContent = `⏹ Zastavit přednačítání (${done}/${total})`;
+        }
+      });
+    } catch (err) {
+      btn.textContent = '📱 Přednačíst kapitolu (iOS zámek)';
+      toast(err?.message || 'Přednačtení kapitoly selhalo.', 'error');
+    }
+  });
+
+  $('#btn-export-chapter-wav').addEventListener('click', async () => {
+    if (!state.book || !state.chunks.length) return;
+    const btn = $('#btn-export-chapter-wav');
+    btn.disabled = true;
+    try {
+      const buffers = [];
+      for (let i = 0; i < state.chunks.length; i++) {
+        btn.textContent = `Generuji ${i + 1}/${state.chunks.length}…`;
+        const wav = await player.ensureChunkWav(i);
+        if (wav) buffers.push(wav);
+      }
+      const joined = concatenateWavBuffers(buffers);
+      const blob = new Blob([joined], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const chTitle = state.book.chapters[state.chapterIndex].title.replace(/[^\p{L}\p{N}_-]+/gu, '_');
+      a.href = url;
+      a.download = `${String(state.chapterIndex + 1).padStart(2, '0')}_${chTitle}.wav`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast('Kapitola uložena jako WAV.', 'ok');
+    } catch (err) {
+      toast(err?.message || 'Export kapitoly selhal.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '⬇ WAV kapitola';
+    }
+  });
+
+  // ---- Modals (light-dismiss <dialog>) ----
+  const bindDialog = (dlg, openBtn, closeBtn, onOpen) => {
+    openBtn?.addEventListener('click', async () => {
+      if (onOpen) await onOpen();
+      dlg.showModal();
+    });
+    closeBtn?.addEventListener('click', () => dlg.close());
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+  };
+
+  bindDialog($('#dialog-model'), $('#btn-open-model'), $('#btn-close-dialog-model'), refreshModelModalStats);
+  bindDialog($('#dialog-profiles'), $('#btn-open-profiles'), $('#btn-close-dialog-profiles'), () => {
+    renderProfileSelectors();
+    loadProfileIntoForm(getEditingProfile());
+    renderDictionaryList();
+  });
+  bindDialog($('#dialog-library'), $('#btn-open-library'), $('#btn-close-dialog-library'), renderLibraryModal);
+
+  // ---- Model Modal Actions ----
+  $('#model-mode-select').addEventListener('change', async (e) => {
+    const mode = e.target.value;
+    $('#model-webgpu-panel').hidden = mode !== 'webgpu';
+    $('#model-remote-panel').hidden = mode !== 'remote';
+    zonos.configure({ mode });
+    await setSetting('zonosMode', mode);
+  });
+
+  $('#btn-init-model').addEventListener('click', async () => {
+    const mode = $('#model-mode-select').value;
+    const modelsUrl = $('#input-models-url').value.trim() || DEFAULT_HF_WEB_MODELS_URL;
+    const remoteUrl = $('#input-remote-url').value.trim() || defaultRemoteServerUrl();
+    zonos.configure({ mode, modelsUrl, remoteUrl });
+    await setSetting('zonosMode', mode);
+    await setSetting('modelsUrl', modelsUrl);
+    await setSetting('remoteUrl', remoteUrl);
+
+    const btn = $('#btn-init-model');
+    btn.disabled = true;
+    startTime = 0;
+    try {
+      await zonos.init();
+      toast('Model ZONOS3-Mini je připraven k syntéze!', 'ok');
+      await refreshModelModalStats();
+    } catch (err) {
+      toast(err?.message || 'Načtení modelu selhalo.', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#btn-clear-model-cache').addEventListener('click', async () => {
+    const removed = await clearModelDiskCache();
+    await refreshModelModalStats();
+    toast(removed ? 'Disková cache modelu v prohlížeči byla vymazána.' : 'Cache modelu už byla prázdná.');
+  });
+
+  $('#input-lookahead').addEventListener('change', async (e) => {
+    const val = Math.max(1, Math.min(30, Number(e.target.value) || 6));
+    player.lookaheadCount = val;
+    await setSetting('lookaheadCount', val);
+  });
+
+  $('#chk-wake-lock').addEventListener('change', async (e) => {
+    player.keepScreenAwake = e.target.checked;
+    await setSetting('keepScreenAwake', player.keepScreenAwake);
+  });
+
+  // ---- Profile Modal Actions ----
+  $('#pf-ref-upload').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const prof = getEditingProfile();
+    if (!prof) return;
+    const b64 = arrayBufferToBase64(await file.arrayBuffer());
+    prof.reference_audio_base64 = b64;
+    prof.reference_audio_filename = file.name;
+    prof.speaker_mode = 'clone';
+    $('#pf-speaker-mode').value = 'clone';
+    if (prof.conditioning_mode === 'reference' || $('#pf-cond-mode').value === 'reference') {
+      prof.conditioning_mode = 'embedding';
+      $('#pf-cond-mode').value = 'embedding';
+    }
+    $('#pf-ref-status').textContent = `Nahrán vzorek: ${file.name}`;
+    toast(`Referenční nahrávka ${file.name} připojena (uložte profil).`, 'ok');
+    e.target.value = '';
+  });
+
+  $('#btn-save-profile').addEventListener('click', async () => {
+    const base = getEditingProfile();
+    const updated = collectProfileFromForm(base);
+    await saveUserProfile(updated);
+    state.profiles = await loadProfilesWithPresets();
+    state.activeProfileId = updated.id;
+    state.editingProfileId = updated.id;
+    await setSetting('activeProfileId', updated.id);
+    renderProfileSelectors();
+    if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    toast(`Profil „${updated.name}“ uložen a aktivován.`, 'ok');
+  });
+
+  $('#btn-new-profile').addEventListener('click', async () => {
+    const base = collectProfileFromForm(getEditingProfile());
+    base.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
+    base.name = `${base.name} (nový)`;
+    await saveUserProfile(base);
+    state.profiles = await loadProfilesWithPresets();
+    state.editingProfileId = base.id;
+    state.activeProfileId = base.id;
+    await setSetting('activeProfileId', base.id);
+    renderProfileSelectors();
+    loadProfileIntoForm(base);
+    toast('Vytvořen nový profil hlasu.', 'ok');
+  });
+
+  $('#btn-delete-profile').addEventListener('click', async () => {
+    if (state.profiles.length <= 1) {
+      toast('Nelze smazat poslední profil.', 'error');
+      return;
+    }
+    const target = getEditingProfile();
+    await deleteUserProfile(target.id);
+    state.profiles = await loadProfilesWithPresets();
+    state.activeProfileId = state.profiles[0].id;
+    state.editingProfileId = state.activeProfileId;
+    await setSetting('activeProfileId', state.activeProfileId);
+    renderProfileSelectors();
+    loadProfileIntoForm(getEditingProfile());
+    toast('Profil odstraněn.');
+  });
+
+  $('#btn-import-profile').addEventListener('click', () => $('#file-profile-json').click());
+  $('#file-profile-json').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const imported = JSON.parse(await file.text());
+      const items = Array.isArray(imported) ? imported : [imported];
+      for (const item of items) {
+        if (!item.id) item.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
+        await saveUserProfile(item);
+      }
+      state.profiles = await loadProfilesWithPresets();
+      state.activeProfileId = items[0].id;
+      state.editingProfileId = items[0].id;
+      await setSetting('activeProfileId', items[0].id);
+      renderProfileSelectors();
+      loadProfileIntoForm(getEditingProfile());
+      toast(`Importován profil „${items[0].name || items[0].id}“.`, 'ok');
+    } catch (err) {
+      toast(`Neplatný JSON profilu: ${err?.message || err}`, 'error');
+    }
+    e.target.value = '';
+  });
+
+  $('#btn-export-profile').addEventListener('click', () => {
+    const prof = collectProfileFromForm(getEditingProfile());
+    const blob = new Blob([JSON.stringify(prof, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${prof.id}.profile.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  });
+
+  $('#btn-reset-presets').addEventListener('click', async () => {
+    await resetPresetsToDefaults();
+    state.profiles = await loadProfilesWithPresets();
+    state.dictionary = await loadDictionaryWithPresets();
+    state.activeProfileId = state.profiles[0]?.id || null;
+    state.editingProfileId = state.activeProfileId;
+    renderProfileSelectors();
+    loadProfileIntoForm(getEditingProfile());
+    renderDictionaryList();
+    toast('Profily i slovník obnoveny na výchozí hodnoty z projektu.', 'ok');
+  });
+
+  $('#btn-test-profile').addEventListener('click', async () => {
+    const btn = $('#btn-test-profile');
+    const previewAudio = $('#sample-preview-audio');
+    const draft = collectProfileFromForm(getEditingProfile());
+    const normalized = normalizeTextForTts(draft.test_text, {
+      language: draft.language,
+      useTextNorm: draft.use_textnorm !== false,
+      useCustomDict: draft.use_custom_dict !== false,
+      dictionary: state.dictionary,
+    });
+    if (!normalized) return;
+
+    btn.disabled = true;
+    btn.textContent = 'Generuji ukázku…';
+    try {
+      const { wavBuffer } = await zonos.synthesizeWav(normalized, draft, { bookLanguage: draft.language });
+      const { wavBuffer: normWav } = processChunkWav(wavBuffer, {
+        normalizeLoudness: draft.normalize_chunk_loudness !== false,
+        targetLufs: draft.target_lufs ?? -18.0,
+        pauseAfterMs: 150,
+      });
+      previewAudio.src = URL.createObjectURL(new Blob([normWav], { type: 'audio/wav' }));
+      previewAudio.hidden = false;
+      await previewAudio.play();
+    } catch (err) {
+      toast(err?.message || 'Syntéza ukázky selhala.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '▶ Přehrát testovací vzorek';
+    }
+  });
+
+  $('#btn-add-dict').addEventListener('click', async () => {
+    const pattern = $('#dict-pattern').value.trim();
+    const replacement = $('#dict-replacement').value;
+    const matchType = $('#dict-match-type').value;
+    if (!pattern) return;
+    await saveDictionaryEntry({
+      pattern,
+      replacement,
+      match_type: matchType,
+      case_sensitive: false,
+      language: '*',
+      stage: 'before_norm',
+      enabled: true,
+    });
+    $('#dict-pattern').value = '';
+    $('#dict-replacement').value = '';
+    state.dictionary = await loadDictionaryWithPresets();
+    renderDictionaryList();
+    if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+  });
+
+  $('#btn-clear-audio-cache').addEventListener('click', async () => {
+    await clearAllAudioCache();
+    await refreshChapterCacheBadge();
+    toast('Audio mezipaměť bloků byla vyčištěna.');
+  });
+}
+
+init().catch((err) => console.error('Chyba při startu web-app:', err));

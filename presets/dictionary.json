@@ -1,0 +1,112 @@
+[
+  {
+    "id": "dict-default-allcaps-lower",
+    "pattern": "(?<![\\p{L}\\p{N}])\\p{L}*(?:\\p{Lu}\\p{L}*){3,}(?![\\p{L}\\p{N}])",
+    "replacement": "{{lower}}",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "*",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Slovo s více než 4 velkými písmeny převede na malá (např. STANICE -> stanice, USA zůstane)"
+  },
+  {
+    "id": "dict-default-dne",
+    "pattern": "(?:^|(?<=[.!?…]\\s))Dne\\s+(?=\\d)",
+    "replacement": "",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Vynechá úvodní 'Dne ' před číselným datem na začátku věty"
+  },
+  {
+    "id": "dict-default-wifi",
+    "pattern": "Wi-Fi",
+    "replacement": "wajfaj",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "*",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Ukázka fonetického přepisu cizího slova"
+  },
+  {
+    "id": "dict-default-tzv",
+    "pattern": "tzv.",
+    "replacement": "takzvaný",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Ukázka rozepsání zkratky s tečkou"
+  },
+  {
+    "id": "dict-166a2c7739",
+    "pattern": "AUTOR",
+    "replacement": "autor ",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": ""
+  },
+  {
+    "id": "dict-0827bfee98",
+    "pattern": "II",
+    "replacement": "",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": ""
+  },
+  {
+    "id": "dict-3784372fbf",
+    "pattern": "ODYSSEA",
+    "replacement": "odysea",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": ""
+  },
+  {
+    "id": "dict-ca82a3500c",
+    "pattern": "Odyssey",
+    "replacement": "odyseji",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": ""
+  },
+  {
+    "id": "dict-7573e89d98",
+    "pattern": "LSAK",
+    "replacement": "el es á ká",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": ""
+  },
+  {
+    "id": "dict-50d19ca58f",
+    "pattern": "´",
+    "replacement": "",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": ""
+  }
+]
