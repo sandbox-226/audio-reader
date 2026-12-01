@@ -280,6 +280,10 @@ export const TRANSLATIONS = {
     'epub.loaded': 'Kniha „{title}“ načtena ({chapters} kapitol).',
     'epub.loadFailed': 'Nepodařilo se načíst EPUB soubor.',
     'sw.newVersion': 'Byla stažena nová verze aplikace — projeví se po obnovení stránky.',
+    'ptr.pull': 'Potáhněte dolů pro aktualizaci',
+    'ptr.release': 'Pusťte pro načtení aktuální verze',
+    'ptr.refreshing': 'Načítám aktuální verzi…',
+    'ptr.offlineError': 'Nepodařilo se načíst novou verzi — zkontrolujte připojení.',
   },
 
   en: {
@@ -554,6 +558,10 @@ export const TRANSLATIONS = {
     'epub.loaded': 'Book “{title}” loaded ({chapters} chapters).',
     'epub.loadFailed': 'Failed to load EPUB file.',
     'sw.newVersion': 'A new version of the app was downloaded — reload the page to apply it.',
+    'ptr.pull': 'Pull down to refresh',
+    'ptr.release': 'Release to load latest version',
+    'ptr.refreshing': 'Loading latest version…',
+    'ptr.offlineError': 'Could not load the latest version — check your connection.',
   },
 };
 

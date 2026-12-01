@@ -6,6 +6,7 @@ import { applyI18nToDom, DEFAULT_UI_LOCALE, getUiLocale, setUiLocale, t } from '
 import { AudiobookPlayer, isIOSDevice } from './ios-player.js';
 import {
   clearAllAudioCache,
+  clearAppShellCaches,
   clearModelDiskCache,
   countChapterCachedChunks,
   deleteBookRecord,
@@ -42,7 +43,23 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.5';
+const APP_VERSION = 'v0.1.6';
+const SHELL_RELOAD_ASSETS = [
+  './index.html',
+  './styles.css',
+  './manifest.webmanifest',
+  './sw.js',
+  './presets/profiles.json',
+  './presets/dictionary.json',
+  './js/app.js',
+  './js/i18n.js',
+  './js/storage.js',
+  './js/epub.js',
+  './js/text-norm.js',
+  './js/audio-norm.js',
+  './js/zonos-engine.js',
+  './js/ios-player.js',
+];
 
 const CURATED_STEERING_CONTROLS = [
   { id: 'pitch.pitch', label: 'Výška hlasu (pitch)', min: -2.5, max: 2.5, step: 0.05 },
@@ -301,10 +318,182 @@ async function registerServiceWorker() {
           reg.update().catch(() => {});
         }
       });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) {
+          reg.update().catch(() => {});
+        }
+      });
     } catch (err) {
       console.warn('Registrace Service Workeru přeskočena:', err);
     }
   }
+}
+
+async function forceReloadLatestAppVersion() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const probe = await fetch(`./index.html?_ptr=${Date.now()}`, {
+      cache: 'reload',
+      signal: ctrl.signal,
+    });
+    if (!probe.ok) {
+      throw new Error(`HTTP ${probe.status}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (player?.playing) {
+    player.pause();
+  }
+
+  await clearAppShellCaches();
+
+  if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.allSettled(regs.map((r) => r.unregister()));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  await Promise.allSettled(
+    SHELL_RELOAD_ASSETS.map((asset) => fetch(asset, { cache: 'reload' }).catch(() => {}))
+  );
+
+  const nextUrl = new URL(location.href);
+  nextUrl.searchParams.set('_v', String(Date.now()));
+  location.replace(nextUrl.toString());
+}
+
+function setupPullToRefresh() {
+  const indicator = $('#ptr-indicator');
+  const iconEl = $('#ptr-icon');
+  const labelEl = $('#ptr-label');
+  if (!indicator || !iconEl || !labelEl) return;
+
+  const DEADZONE = 10;
+  const THRESHOLD = 68;
+  const MAX_PULL = 110;
+
+  let tracking = false;
+  let pulling = false;
+  let refreshing = false;
+  let startX = 0;
+  let startY = 0;
+  let pullPx = 0;
+
+  const isAtTop = () =>
+    window.scrollY <= 0 &&
+    (document.documentElement?.scrollTop || 0) <= 0 &&
+    (document.body?.scrollTop || 0) <= 0;
+
+  const canStartPull = (target) => {
+    if (refreshing) return false;
+    if (!isAtTop()) return false;
+    if (document.querySelector('dialog[open]')) return false;
+    if ($('#toc-drawer')?.classList.contains('open')) return false;
+    if (target?.closest?.('input, textarea, select')) return false;
+    return true;
+  };
+
+  const resetIndicator = () => {
+    indicator.classList.add('is-settling');
+    indicator.classList.remove('is-visible', 'is-ready', 'is-refreshing');
+    indicator.style.setProperty('--ptr-offset', '0px');
+    indicator.setAttribute('aria-hidden', 'true');
+    iconEl.textContent = '↓';
+    labelEl.textContent = t('ptr.pull');
+  };
+
+  window.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length === 1 && canStartPull(e.target)) {
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        tracking = true;
+        pulling = false;
+        pullPx = 0;
+      } else {
+        tracking = false;
+      }
+    },
+    { passive: true }
+  );
+
+  window.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!tracking) return;
+      if (e.touches.length !== 1) {
+        tracking = false;
+        if (pulling) {
+          pulling = false;
+          resetIndicator();
+        }
+        return;
+      }
+
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+
+      if (!pulling) {
+        if (dy <= 0 || Math.abs(dx) > Math.abs(dy)) {
+          tracking = false;
+          return;
+        }
+        if (dy > DEADZONE && isAtTop()) {
+          pulling = true;
+          indicator.classList.remove('is-settling');
+        } else {
+          return;
+        }
+      }
+
+      e.preventDefault();
+      pullPx = Math.min(MAX_PULL, Math.max(0, (dy - DEADZONE) * 0.55));
+      indicator.style.setProperty('--ptr-offset', `${Math.round(pullPx + 18)}px`);
+      indicator.classList.toggle('is-visible', pullPx > 4);
+      const ready = pullPx >= THRESHOLD;
+      indicator.classList.toggle('is-ready', ready);
+      indicator.setAttribute('aria-hidden', 'false');
+      iconEl.textContent = '↓';
+      labelEl.textContent = ready ? t('ptr.release') : t('ptr.pull');
+    },
+    { passive: false }
+  );
+
+  const finishTouch = async (e) => {
+    if (!tracking) return;
+    tracking = false;
+    if (!pulling) return;
+    pulling = false;
+
+    if (e.type === 'touchend' && pullPx >= THRESHOLD) {
+      refreshing = true;
+      indicator.classList.add('is-settling', 'is-refreshing');
+      indicator.classList.remove('is-ready');
+      indicator.setAttribute('aria-hidden', 'false');
+      iconEl.textContent = '↻';
+      labelEl.textContent = t('ptr.refreshing');
+      try {
+        await forceReloadLatestAppVersion();
+      } catch (err) {
+        console.warn('Aktualizace verze selhala:', err);
+        refreshing = false;
+        resetIndicator();
+        toast(t('ptr.offlineError'), 'error');
+      }
+    } else {
+      resetIndicator();
+    }
+  };
+
+  window.addEventListener('touchend', finishTouch, { passive: true });
+  window.addEventListener('touchcancel', finishTouch, { passive: true });
 }
 
 // ------------------------------------------------------------------ Theme & Typography
@@ -1064,11 +1253,19 @@ async function applyUiLanguage(langCode, { persist = true, refreshStats = true }
 }
 
 async function init() {
+  if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+    const cleanUrl = new URL(location.href);
+    if (cleanUrl.searchParams.has('_v')) {
+      cleanUrl.searchParams.delete('_v');
+      history.replaceState(null, '', cleanUrl.toString());
+    }
+  }
   const versionBadge = $('#app-version-badge');
   if (versionBadge) {
     versionBadge.textContent = APP_VERSION;
     versionBadge.title = t('app.versionTitle', { version: APP_VERSION });
   }
+  setupPullToRefresh();
   await registerServiceWorker();
   populateLanguageSelect();
 

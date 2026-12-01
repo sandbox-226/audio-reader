@@ -3,6 +3,7 @@
 
 const DB_NAME = 'epub-zonos-reader-v1';
 const DB_VERSION = 1;
+export const APP_SHELL_CACHE_PREFIX = 'epub-zonos-shell-';
 export const ZONOS_MODEL_CACHE_PREFIX = 'zonos3-web-models-';
 export const ZONOS_ACTIVE_MODEL_CACHE = 'zonos3-web-models-v6';
 
@@ -382,6 +383,19 @@ export async function inspectModelDiskCache() {
     console.warn('Chyba při kontrole diskové cache modelu:', err);
   }
   return info;
+}
+
+export async function clearAppShellCaches() {
+  if (typeof caches === 'undefined') return 0;
+  const keys = await caches.keys();
+  let removed = 0;
+  for (const k of keys) {
+    if (k.startsWith(APP_SHELL_CACHE_PREFIX)) {
+      await caches.delete(k);
+      removed++;
+    }
+  }
+  return removed;
 }
 
 export async function clearModelDiskCache() {

@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = 'v0.1.5';
+const APP_VERSION = 'v0.1.6';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   './',
@@ -74,7 +74,7 @@ self.addEventListener('fetch', (event) => {
 
   // Network-first for app shell (HTML, JS, CSS, presets) so iOS/PWA updates apply immediately
   event.respondWith(
-    fetch(request, { cache: 'no-cache' })
+    fetch(request.url, { cache: 'reload' })
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
@@ -87,7 +87,7 @@ self.addEventListener('fetch', (event) => {
         if (request.mode === 'navigate') {
           return (await caches.match('./index.html')) || (await caches.match('./'));
         }
-        return caches.match(request);
+        return caches.match(request, { ignoreSearch: true });
       })
   );
 });

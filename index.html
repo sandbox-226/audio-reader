@@ -17,12 +17,18 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <!-- Pull-to-Refresh Indicator (iOS Home-Screen PWA & mobile) -->
+  <div id="ptr-indicator" class="ptr-indicator" role="status" aria-live="polite" aria-hidden="true">
+    <span id="ptr-icon" class="ptr-icon" aria-hidden="true">↓</span>
+    <span id="ptr-label" class="ptr-label" data-i18n="ptr.pull">Potáhněte dolů pro aktualizaci</span>
+  </div>
+
   <!-- Sticky Reader Top Bar -->
   <header class="topbar">
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol" data-i18n="topbar.toc" data-i18n-title="topbar.tocTitle">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
-      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.5</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.6</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm" data-i18n="topbar.openEpub">📂 Otevřít EPUB</button>
