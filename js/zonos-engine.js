@@ -25,20 +25,48 @@ export function isRawControl(controlId, controlsDoc = null) {
   return RAW_CONTROL_SETS.has(prefix);
 }
 
-const BASE_MODEL_EST_BYTES = 1024 * 1024 * 1024;
-const MIN_EMBEDDING_FREE_BYTES = 65 * 1024 * 1024;
-const MIN_REFERENCE_FREE_BYTES = Math.round(2.9 * 1024 * 1024 * 1024);
+const BASE_MODEL_EST_BYTES = 987 * 1024 * 1024;
+const MIN_EMBEDDING_FREE_BYTES = 60 * 1024 * 1024;
+const MIN_REFERENCE_FREE_BYTES = Math.round(2.75 * 1024 * 1024 * 1024); // ~2816 MiB (~2.95 GB)
 
-export function evaluateCloningCapabilities(cache, mode = 'webgpu') {
+export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) {
   if (mode === 'remote') {
     return {
       allowEmbedding: true,
       allowReference: true,
+      gpuLimitBytes: null,
+      gpuFreeBytes: null,
       freeQuotaBytes: cache?.freeQuotaBytes ?? null,
       effectiveFreeBytes: cache?.freeQuotaBytes ?? null,
+      gpuAllowsEmbedding: true,
+      gpuAllowsReference: true,
+      diskAllowsEmbedding: true,
+      diskAllowsReference: true,
     };
   }
 
+  const baseBytes =
+    typeof cache?.baseModelBytes === 'number' && cache.baseModelBytes > 50 * 1024 * 1024
+      ? cache.baseModelBytes
+      : BASE_MODEL_EST_BYTES;
+
+  // 1. WebGPU buffer headroom check (runtime memory — applies even if shards are already on disk)
+  const gpuLimitBytes =
+    gpu?.supported && typeof gpu?.maxBufferBytes === 'number' && gpu.maxBufferBytes > 0
+      ? gpu.maxBufferBytes
+      : null;
+  const gpuFreeBytes =
+    gpuLimitBytes !== null ? Math.max(0, gpuLimitBytes - baseBytes) : null;
+
+  const isMobileUa =
+    typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+
+  const gpuAllowsEmbedding =
+    gpuFreeBytes !== null ? gpuFreeBytes >= MIN_EMBEDDING_FREE_BYTES : true;
+  const gpuAllowsReference =
+    gpuFreeBytes !== null ? gpuFreeBytes >= MIN_REFERENCE_FREE_BYTES : !isMobileUa;
+
+  // 2. Browser disk storage quota check (applies when shards still need to be cached on disk)
   const freeQuotaBytes =
     typeof cache?.freeQuotaBytes === 'number' && Number.isFinite(cache.freeQuotaBytes)
       ? cache.freeQuotaBytes
@@ -47,21 +75,27 @@ export function evaluateCloningCapabilities(cache, mode = 'webgpu') {
   const effectiveFreeBytes =
     freeQuotaBytes !== null ? Math.max(0, freeQuotaBytes - pendingBaseBytes) : null;
 
-  const isMobileUa =
-    typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
-
-  const allowEmbedding =
+  const diskAllowsEmbedding =
     Boolean(cache?.hasSpkCached) ||
     (effectiveFreeBytes !== null ? effectiveFreeBytes >= MIN_EMBEDDING_FREE_BYTES : true);
-  const allowReference =
+  const diskAllowsReference =
     Boolean(cache?.hasRefEncoderCached) ||
     (effectiveFreeBytes !== null ? effectiveFreeBytes >= MIN_REFERENCE_FREE_BYTES : !isMobileUa);
+
+  const allowEmbedding = gpuAllowsEmbedding && diskAllowsEmbedding;
+  const allowReference = gpuAllowsReference && diskAllowsReference;
 
   return {
     allowEmbedding,
     allowReference,
+    gpuLimitBytes,
+    gpuFreeBytes,
     freeQuotaBytes,
     effectiveFreeBytes,
+    gpuAllowsEmbedding,
+    gpuAllowsReference,
+    diskAllowsEmbedding,
+    diskAllowsReference,
   };
 }
 
@@ -123,8 +157,14 @@ export class ZonosBrowserEngine {
     this.cloningCapabilities = {
       allowEmbedding: true,
       allowReference: true,
+      gpuLimitBytes: null,
+      gpuFreeBytes: null,
       freeQuotaBytes: null,
       effectiveFreeBytes: null,
+      gpuAllowsEmbedding: true,
+      gpuAllowsReference: true,
+      diskAllowsEmbedding: true,
+      diskAllowsReference: true,
     };
 
     // Serialize synthesis requests (WebGPU worker processes one generation at a time)
@@ -136,8 +176,14 @@ export class ZonosBrowserEngine {
     this.cloningCapabilities = {
       allowEmbedding: Boolean(caps.allowEmbedding),
       allowReference: Boolean(caps.allowReference),
+      gpuLimitBytes: caps.gpuLimitBytes ?? null,
+      gpuFreeBytes: caps.gpuFreeBytes ?? null,
       freeQuotaBytes: caps.freeQuotaBytes ?? null,
       effectiveFreeBytes: caps.effectiveFreeBytes ?? null,
+      gpuAllowsEmbedding: caps.gpuAllowsEmbedding !== false,
+      gpuAllowsReference: caps.gpuAllowsReference !== false,
+      diskAllowsEmbedding: caps.diskAllowsEmbedding !== false,
+      diskAllowsReference: caps.diskAllowsReference !== false,
     };
   }
 
@@ -192,13 +238,16 @@ export class ZonosBrowserEngine {
         return { supported: false, reason: 'WebGPU adaptér nebyl nalezen.' };
       }
       const info = adapter.info || {};
-      const maxBuf = adapter.limits?.maxStorageBufferBindingSize || 0;
+      const maxStorageBuf = adapter.limits?.maxStorageBufferBindingSize || 0;
+      const maxBuf = Math.max(maxStorageBuf, adapter.limits?.maxBufferSize || 0);
       return {
         supported: true,
         vendor: info.vendor || '',
         architecture: info.architecture || '',
         description: info.description || info.device || 'WebGPU GPU',
-        maxStorageBufferMB: Math.round(maxBuf / (1024 * 1024)),
+        maxStorageBufferMB: Math.round(maxStorageBuf / (1024 * 1024)),
+        maxBufferMB: Math.round(maxBuf / (1024 * 1024)),
+        maxBufferBytes: maxBuf,
       };
     } catch (err) {
       return { supported: false, reason: err?.message || String(err) };
@@ -297,8 +346,11 @@ export class ZonosBrowserEngine {
       }
       if (ctrlRes.ok) this.controlsDoc = await ctrlRes.json();
 
-      const diskCache = await inspectModelDiskCache();
-      this.setCloningCapabilities(evaluateCloningCapabilities(diskCache, this.mode));
+      const [gpuInfo, diskCache] = await Promise.all([
+        this.mode === 'webgpu' ? this.probeWebGpuSupport() : Promise.resolve(null),
+        inspectModelDiskCache(),
+      ]);
+      this.setCloningCapabilities(evaluateCloningCapabilities(diskCache, this.mode, gpuInfo));
 
       this.ready = true;
       this.loading = false;

@@ -258,6 +258,7 @@ export async function inspectModelDiskCache() {
     hasRefEncoderCached: false,
     shardCount: 0,
     cachedBytes: 0,
+    baseModelBytes: 0,
     persisted: false,
     quotaBytes: null,
     usageBytes: null,
@@ -303,16 +304,22 @@ export async function inspectModelDiskCache() {
         if (!res) continue;
         info.shardCount += 1;
         const cl = Number(res.headers.get('content-length') || 0);
-        if (cl > 0) {
-          info.cachedBytes += cl;
-        } else {
-          const blob = await res.blob();
-          info.cachedBytes += blob.size;
+        const entryBytes = cl > 0 ? cl : (await res.blob()).size;
+        info.cachedBytes += entryBytes;
+        const isOptionalAddon =
+          u.includes('/spk/') ||
+          u.includes('/encoder/') ||
+          u.includes('/teacher/') ||
+          u.includes('/edit/') ||
+          u.includes('/aligner/') ||
+          u.includes('/zac-full_mr/');
+        if (!isOptionalAddon) {
+          info.baseModelBytes += entryBytes;
         }
       }
     }
     info.hasRefEncoderCached = hasEncoder && hasTeacher;
-    info.hasCachedShards = info.shardCount > 0 && info.cachedBytes > 50 * 1024 * 1024;
+    info.hasCachedShards = info.shardCount > 0 && info.baseModelBytes > 50 * 1024 * 1024;
   } catch (err) {
     console.warn('Chyba při kontrole diskové cache modelu:', err);
   }

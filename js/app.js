@@ -141,8 +141,14 @@ const state = {
   cloningCaps: {
     allowEmbedding: true,
     allowReference: true,
+    gpuLimitBytes: null,
+    gpuFreeBytes: null,
     freeQuotaBytes: null,
     effectiveFreeBytes: null,
+    gpuAllowsEmbedding: true,
+    gpuAllowsReference: true,
+    diskAllowsEmbedding: true,
+    diskAllowsReference: true,
   },
 };
 
@@ -221,19 +227,30 @@ function applyFontSize(px) {
 }
 
 // ------------------------------------------------------------------ Model & Disk Cache UI
+function formatLimitReason(gpuOk, diskOk, caps) {
+  if (gpuOk === false && caps.gpuFreeBytes !== null) {
+    return `WebGPU buffer volno ${formatBytes(caps.gpuFreeBytes)}`;
+  }
+  if (diskOk === false && caps.freeQuotaBytes !== null) {
+    return `úložiště volno ${formatBytes(caps.freeQuotaBytes)}`;
+  }
+  return 'nedostatek paměti';
+}
+
 function applyCloningCapabilitiesToUi(caps) {
   state.cloningCaps = caps;
   zonos.setCloningCapabilities(caps);
 
   const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
-  const freeLabel = caps.freeQuotaBytes !== null ? formatBytes(caps.freeQuotaBytes) : 'neznámá kvóta';
+  const embReason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps);
+  const refReason = formatLimitReason(caps.gpuAllowsReference, caps.diskAllowsReference, caps);
 
   const cloneOpt = $('#pf-speaker-mode')?.querySelector('option[value="clone"]');
   if (cloneOpt) {
     cloneOpt.disabled = !canClone;
     cloneOpt.textContent = canClone
       ? 'Klonování z referenční nahrávky'
-      : `Klonování z referenční nahrávky (nedostatek místa: ${freeLabel})`;
+      : `Klonování z referenční nahrávky (${embReason})`;
   }
 
   const embOpt = $('#pf-cond-mode')?.querySelector('option[value="embedding"]');
@@ -241,7 +258,7 @@ function applyCloningCapabilitiesToUi(caps) {
     embOpt.disabled = !caps.allowEmbedding;
     embOpt.textContent = caps.allowEmbedding
       ? 'Speaker embedding (192D)'
-      : `Speaker embedding (192D — nedostatek místa: ${freeLabel})`;
+      : `Speaker embedding (192D — ${embReason})`;
   }
 
   const refOpt = $('#pf-cond-mode')?.querySelector('option[value="reference"]');
@@ -249,7 +266,7 @@ function applyCloningCapabilitiesToUi(caps) {
     refOpt.disabled = !caps.allowReference;
     refOpt.textContent = caps.allowReference
       ? 'Referenční prefix (~2,8 GB)'
-      : `Referenční prefix (nedostatek místa — potřeba ~2,9 GB, volno ${freeLabel})`;
+      : `Referenční prefix (potřeba ~2,9 GB — ${refReason})`;
   }
 
   const refUpload = $('#pf-ref-upload');
@@ -263,12 +280,14 @@ async function refreshModelModalStats() {
   const cacheBox = $('#cache-status-box');
 
   const [gpu, cache] = await Promise.all([zonos.probeWebGpuSupport(), inspectModelDiskCache()]);
-  const caps = evaluateCloningCapabilities(cache, zonos.mode);
+  const caps = evaluateCloningCapabilities(cache, zonos.mode, gpu);
   applyCloningCapabilitiesToUi(caps);
 
   if (gpu.supported) {
+    const freeGpuNote =
+      caps.gpuFreeBytes !== null ? `, po základním modelu zbývá cca ${formatBytes(caps.gpuFreeBytes)}` : '';
     probeBox.className = 'info-banner ok';
-    probeBox.textContent = `WebGPU připraveno: ${gpu.description || gpu.vendor || 'GPU adaptér'} (max buffer ${gpu.maxStorageBufferMB} MB).`;
+    probeBox.textContent = `WebGPU připraveno: ${gpu.description || gpu.vendor || 'GPU adaptér'} (max buffer ${gpu.maxBufferMB || gpu.maxStorageBufferMB} MB${freeGpuNote}).`;
   } else {
     probeBox.className = 'info-banner warn';
     probeBox.textContent = `${gpu.reason} Můžete případně přepnout níže na vzdálený server ZONOS3-Mini v lokální síti.`;
@@ -283,7 +302,7 @@ async function refreshModelModalStats() {
         ? ' · klonování: embedding i reference dostupné'
         : caps.allowEmbedding
           ? ' · klonování: jen Speaker embedding (~45 MB)'
-          : ' · klonování vypnuto (málo volné kvóty — jen vestavěné hlasy)';
+          : ` · klonování vypnuto (${formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps)} — jen vestavěné hlasy)`;
 
   if (cache.hasCachedShards) {
     cacheBox.className = 'info-banner ok';
@@ -605,8 +624,8 @@ function loadProfileIntoForm(prof) {
 
   const refStatus = $('#pf-ref-status');
   if (!canClone) {
-    const freeStr = caps.freeQuotaBytes !== null ? formatBytes(caps.freeQuotaBytes) : 'málo místa';
-    refStatus.textContent = `Klonování je v tomto prohlížeči zakázáno (volná kvóta jen ${freeStr}) — použije se vestavěný hlas.`;
+    const reason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps);
+    refStatus.textContent = `Klonování je v tomto prohlížeči zakázáno (${reason}) — použije se vestavěný hlas.`;
   } else if (prof.reference_audio_base64) {
     refStatus.textContent = `Nahrán vzorek: ${prof.reference_audio_filename || 'reference.wav'}`;
   } else if (prof.speaker_mode === 'clone') {
