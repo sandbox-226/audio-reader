@@ -99,6 +99,22 @@ body {
   text-overflow: ellipsis;
 }
 
+.app-version-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .typo-group {
   display: inline-flex;
   border: 1px solid var(--border);
@@ -573,6 +589,12 @@ body {
   display: flex;
   gap: 0.4rem;
   flex-wrap: wrap;
+}
+.precompute-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
 }
 
 .steering-details {

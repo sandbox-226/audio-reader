@@ -22,6 +22,7 @@
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.2</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm">📂 Otevřít EPUB</button>
@@ -250,6 +251,11 @@
           <label for="pf-ref-upload">Referenční audio pro klonování (.wav / .mp3 / .m4a)</label>
           <input type="file" id="pf-ref-upload" accept="audio/*,.wav,.mp3,.m4a,.ogg">
           <span id="pf-ref-status" class="muted small"></span>
+          <div class="precompute-actions">
+            <button type="button" id="btn-precompute-embedding" class="btn secondary btn-xs" title="Jednorázově spočítá 192D hlasový embedding (~1 kB) v izolovaném GPU kontextu a hned uvolní VRAM">⚡ Předpočítat embedding</button>
+            <button type="button" id="btn-precompute-reference" class="btn ghost btn-xs" title="Jednorázově spočítá referenční kódy (~15 kB) pro přenos na iPhone bez 2,8 GB enkodéru">🎯 Předpočítat referenci</button>
+            <button type="button" id="btn-clear-precomputed" class="btn ghost btn-xs" title="Odstraní uložený předpočítaný embedding a referenční kódy" hidden>✕ Smazat předpočítaný hlas</button>
+          </div>
         </div>
       </div>
 

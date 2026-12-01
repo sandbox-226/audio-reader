@@ -26,12 +26,14 @@ import {
 import { buildChapterChunks, normalizeTextForTts, SUPPORTED_UI_LANGUAGES } from './text-norm.js';
 import {
   computeProfileSignature,
+  decodeFloat32NpyBase64,
   DEFAULT_HF_WEB_MODELS_URL,
   evaluateCloningCapabilities,
   ZonosBrowserEngine,
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
+const APP_VERSION = 'v0.1.2';
 
 const CURATED_STEERING_CONTROLS = [
   { id: 'pitch.pitch', label: 'Výška hlasu (pitch)', min: -2.5, max: 2.5, step: 0.05 },
@@ -260,41 +262,64 @@ function formatLimitReason(gpuOk, diskOk, caps, minGpuMB = 2048) {
   return 'nedostatek paměti';
 }
 
-function applyCloningCapabilitiesToUi(caps) {
+function applyCloningCapabilitiesToUi(caps, prof = null) {
   state.cloningCaps = caps;
   zonos.setCloningCapabilities(caps);
 
-  const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
-  const embReason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 2048);
+  const hasPrecomputedEmb = Boolean(prof?.speaker_embedding_base64);
+  const hasPrecomputedRef =
+    Array.isArray(prof?.speaker_reference_codes) && prof.speaker_reference_codes.length > 0;
+  const hasPrecomputed = hasPrecomputedEmb || hasPrecomputedRef;
+  const hasRawAudio = Boolean(prof?.reference_audio_base64);
+
+  const canClone = Boolean(caps.allowEmbedding || caps.allowReference || hasPrecomputed);
+  const embEnabled = Boolean(caps.allowEmbedding || hasPrecomputedEmb);
+  const refEnabled = Boolean(caps.allowReference || hasPrecomputedRef);
+  const embReason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 256);
   const refReason = formatLimitReason(caps.gpuAllowsReference, caps.diskAllowsReference, caps, 4096);
 
   const cloneOpt = $('#pf-speaker-mode')?.querySelector('option[value="clone"]');
   if (cloneOpt) {
     cloneOpt.disabled = !canClone;
     cloneOpt.textContent = canClone
-      ? 'Klonování z referenční nahrávky'
+      ? hasPrecomputed && !caps.allowEmbedding && !caps.allowReference
+        ? 'Klonování (předpočítaný hlas)'
+        : 'Klonování z referenční nahrávky'
       : `Klonování z referenční nahrávky (${embReason})`;
   }
 
   const embOpt = $('#pf-cond-mode')?.querySelector('option[value="embedding"]');
   if (embOpt) {
-    embOpt.disabled = !caps.allowEmbedding;
-    embOpt.textContent = caps.allowEmbedding
+    embOpt.disabled = !embEnabled;
+    embOpt.textContent = embEnabled
       ? 'Speaker embedding (192D)'
       : `Speaker embedding (192D — ${embReason})`;
   }
 
   const refOpt = $('#pf-cond-mode')?.querySelector('option[value="reference"]');
   if (refOpt) {
-    refOpt.disabled = !caps.allowReference;
-    refOpt.textContent = caps.allowReference
+    refOpt.disabled = !refEnabled;
+    refOpt.textContent = refEnabled
       ? 'Referenční prefix (~2,8 GB)'
       : `Referenční prefix (potřeba ~2,9 GB — ${refReason})`;
   }
 
   const refUpload = $('#pf-ref-upload');
   if (refUpload) {
-    refUpload.disabled = !canClone;
+    refUpload.disabled = !(caps.allowEmbedding || caps.allowReference);
+  }
+
+  const btnPreEmb = $('#btn-precompute-embedding');
+  if (btnPreEmb) {
+    btnPreEmb.disabled = !(hasRawAudio && caps.allowEmbedding);
+  }
+  const btnPreRef = $('#btn-precompute-reference');
+  if (btnPreRef) {
+    btnPreRef.disabled = !(hasRawAudio && caps.allowReference && zonos.mode === 'webgpu');
+  }
+  const btnClearPre = $('#btn-clear-precomputed');
+  if (btnClearPre) {
+    btnClearPre.hidden = !hasPrecomputed;
   }
 }
 
@@ -304,13 +329,13 @@ async function refreshModelModalStats() {
 
   const [gpu, cache] = await Promise.all([zonos.probeWebGpuSupport(), inspectModelDiskCache()]);
   const caps = evaluateCloningCapabilities(cache, zonos.mode, gpu);
-  applyCloningCapabilitiesToUi(caps);
+  applyCloningCapabilitiesToUi(caps, getEditingProfile());
 
   if (gpu.supported) {
     const bufMB = gpu.maxBufferMB || gpu.maxStorageBufferMB;
     const gpuNote =
       bufMB <= 1024
-        ? ' — stačí pro základní model a vestavěné hlasy, klonování vyžaduje ≥ 2048 MB'
+        ? ' — stačí pro základní model a izolovaný Speaker embedding (≤ 15 s) i přenosné předpočítané profily'
         : caps.gpuFreeBytes !== null
           ? `, rezerva nad váhami základu cca ${formatBytes(caps.gpuFreeBytes)}`
           : '';
@@ -329,8 +354,10 @@ async function refreshModelModalStats() {
       : caps.allowReference
         ? ' · klonování: embedding i reference dostupné'
         : caps.allowEmbedding
-          ? ' · klonování: jen Speaker embedding (~45 MB)'
-          : ` · klonování vypnuto (${formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 2048)} — jen vestavěné hlasy)`;
+          ? caps.isolatedEmbedding
+            ? ' · klonování: izolovaný Speaker embedding (≤ 15 s, uvolní VRAM)'
+            : ' · klonování: jen Speaker embedding (~45 MB)'
+          : ` · klonování: pouze předpočítané profily (${formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 256)})`;
 
   if (cache.hasCachedShards) {
     cacheBox.className = 'info-banner ok';
@@ -624,17 +651,23 @@ function renderControlSliders(controlsObj = {}) {
 function loadProfileIntoForm(prof) {
   if (!prof) return;
   const caps = state.cloningCaps;
-  applyCloningCapabilitiesToUi(caps);
-  const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
+  applyCloningCapabilitiesToUi(caps, prof);
+  const hasPrecomputedEmb = Boolean(prof.speaker_embedding_base64);
+  const hasPrecomputedRef =
+    Array.isArray(prof.speaker_reference_codes) && prof.speaker_reference_codes.length > 0;
+  const canClone = Boolean(
+    caps.allowEmbedding || caps.allowReference || hasPrecomputedEmb || hasPrecomputedRef
+  );
 
   $('#pf-name').value = prof.name || '';
-  const speakerMode = prof.speaker_mode === 'clone' && !canClone ? 'builtin' : (prof.speaker_mode || 'builtin');
+  const speakerMode =
+    prof.speaker_mode === 'clone' && !canClone ? 'builtin' : (prof.speaker_mode || 'builtin');
   $('#pf-speaker-mode').value = speakerMode;
   populateSpeakerSelect(prof.speaker_id || '');
   let condMode = prof.conditioning_mode || 'auto';
-  if (condMode === 'reference' && !caps.allowReference) {
-    condMode = caps.allowEmbedding ? 'embedding' : 'auto';
-  } else if (condMode === 'embedding' && !caps.allowEmbedding) {
+  if (condMode === 'reference' && !caps.allowReference && !hasPrecomputedRef) {
+    condMode = caps.allowEmbedding || hasPrecomputedEmb ? 'embedding' : 'auto';
+  } else if (condMode === 'embedding' && !caps.allowEmbedding && !hasPrecomputedEmb) {
     condMode = 'auto';
   }
   $('#pf-cond-mode').value = condMode;
@@ -651,11 +684,23 @@ function loadProfileIntoForm(prof) {
     'Dne 15. března 2026 v 6:14 vyšlo slunce a kniha stála přesně 249 Kč. Toto je zkouška hlasového profilu ve WebGPU.';
 
   const refStatus = $('#pf-ref-status');
-  if (!canClone) {
-    const reason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 2048);
-    refStatus.textContent = `Klonování je v tomto prohlížeči zakázáno (${reason}) — použije se vestavěný hlas.`;
+  const preParts = [];
+  if (hasPrecomputedEmb) {
+    preParts.push('Předpočítaný embedding (192D · ~1 kB, 0 MB VRAM navíc)');
+  }
+  if (hasPrecomputedRef) {
+    preParts.push(
+      `Předpočítaná reference (${prof.speaker_reference_codes.length} framů, 0 MB VRAM navíc)`
+    );
+  }
+  if (preParts.length) {
+    const srcLabel = prof.reference_audio_filename ? ` · vzorek: ${prof.reference_audio_filename}` : '';
+    refStatus.textContent = `${preParts.join(' + ')}${srcLabel}`;
+  } else if (!canClone) {
+    const reason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 256);
+    refStatus.textContent = `Klonování je v tomto prohlížeči zakázáno (${reason}) — použije se vestavěný hlas nebo importovaný předpočítaný profil.`;
   } else if (prof.reference_audio_base64) {
-    refStatus.textContent = `Nahrán vzorek: ${prof.reference_audio_filename || 'reference.wav'}`;
+    refStatus.textContent = `Nahrán vzorek: ${prof.reference_audio_filename || 'reference.wav'} (doporučeno předpočítat)`;
   } else if (prof.speaker_mode === 'clone') {
     refStatus.textContent = `Vzorek (${prof.reference_audio_filename || 'WAV'}) zatím není nahrán v prohlížeči — nahrajte soubor níže.`;
   } else {
@@ -675,14 +720,19 @@ function collectProfileFromForm(baseProf) {
   });
 
   const caps = state.cloningCaps;
-  const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
+  const hasPrecomputedEmb = Boolean(baseProf?.speaker_embedding_base64);
+  const hasPrecomputedRef =
+    Array.isArray(baseProf?.speaker_reference_codes) && baseProf.speaker_reference_codes.length > 0;
+  const canClone = Boolean(
+    caps.allowEmbedding || caps.allowReference || hasPrecomputedEmb || hasPrecomputedRef
+  );
   let speakerMode = $('#pf-speaker-mode').value || 'builtin';
   if (speakerMode === 'clone' && !canClone) speakerMode = 'builtin';
 
   let condMode = $('#pf-cond-mode').value || 'auto';
-  if (condMode === 'reference' && !caps.allowReference) {
-    condMode = caps.allowEmbedding ? 'embedding' : 'auto';
-  } else if (condMode === 'embedding' && !caps.allowEmbedding) {
+  if (condMode === 'reference' && !caps.allowReference && !hasPrecomputedRef) {
+    condMode = caps.allowEmbedding || hasPrecomputedEmb ? 'embedding' : 'auto';
+  } else if (condMode === 'embedding' && !caps.allowEmbedding && !hasPrecomputedEmb) {
     condMode = 'auto';
   }
 
@@ -830,6 +880,11 @@ function defaultRemoteServerUrl() {
 }
 
 async function init() {
+  const versionBadge = $('#app-version-badge');
+  if (versionBadge) {
+    versionBadge.textContent = APP_VERSION;
+    versionBadge.title = `Verze webové aplikace (${APP_VERSION})`;
+  }
   await registerServiceWorker();
   populateLanguageSelect();
 
@@ -1179,6 +1234,84 @@ async function init() {
   });
 
   // ---- Profile Modal Actions ----
+  async function runVoicePrecompute(prof, kind, { auto = false } = {}) {
+    if (!prof?.reference_audio_base64) {
+      toast('Nejprve nahrajte referenční audio vzorek.', 'error');
+      return;
+    }
+    const btnEmb = $('#btn-precompute-embedding');
+    const btnRef = $('#btn-precompute-reference');
+    const refStatus = $('#pf-ref-status');
+    btnEmb.disabled = true;
+    btnRef.disabled = true;
+    lastShownWarningKey = '';
+
+    const label = kind === 'reference' ? 'referenční kódy' : '192D embedding';
+    refStatus.textContent = `Počítám ${label} v izolovaném WebGPU kontextu…`;
+
+    const onProgress = (p) => {
+      if (p?.total > 0) {
+        const pct = Math.min(100, Math.round((p.loaded / p.total) * 100));
+        refStatus.textContent = `Načítám enkodér (${p.model || kind}): ${pct} %…`;
+      }
+    };
+
+    try {
+      if (kind === 'reference') {
+        const res = await zonos.extractVoiceReferenceCodes(prof.reference_audio_base64, {
+          onProgress,
+        });
+        prof.speaker_reference_codes = res.referenceCodes;
+        prof.speaker_reference_frames = res.frames;
+        prof.speaker_mode = 'clone';
+        toast(`Referenční kódy předpočítány (${res.frames} framů) a VRAM uvolněna.`, 'ok');
+      } else {
+        const res = await zonos.extractVoiceEmbedding(prof.reference_audio_base64, {
+          filename: prof.reference_audio_filename || 'reference.wav',
+          onProgress,
+        });
+        prof.speaker_embedding_base64 = res.embeddingBase64;
+        prof.speaker_embedding_name = res.embeddingName;
+        prof.speaker_mode = 'clone';
+        toast(
+          `192D embedding předpočítán (${res.seconds ? `${res.seconds.toFixed(1)} s, ` : ''}0 MB VRAM navíc).`,
+          'ok'
+        );
+      }
+
+      if (state.profiles.some((p) => p.id === prof.id)) {
+        await saveUserProfile(prof);
+        state.profiles = await loadProfilesWithPresets();
+      }
+      if (state.editingProfileId === prof.id) {
+        loadProfileIntoForm(prof);
+      }
+      renderProfileSelectors();
+      await refreshModelModalStats();
+    } catch (err) {
+      const msg = err?.message || String(err);
+      const isOom = /out-of-memory|memory|alloc|lost/i.test(msg);
+      if (isOom && zonos.ready) {
+        const hint =
+          'Nedostatek GPU paměti při načteném modelu (WebGPU OOM). Obnovte stránku a předpočítejte hlas ještě před načtením hlavního modelu.';
+        toast(hint, 'error');
+        refStatus.textContent = hint;
+      } else {
+        toast(
+          auto
+            ? `Automatický výpočet embeddingu selhal: ${msg}`
+            : `Předpočítání hlasu selhalo: ${msg}`,
+          'error'
+        );
+        if (state.editingProfileId === prof.id) {
+          loadProfileIntoForm(prof);
+        }
+      }
+    } finally {
+      applyCloningCapabilitiesToUi(state.cloningCaps, getEditingProfile());
+    }
+  }
+
   $('#pf-ref-upload').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1187,6 +1320,10 @@ async function init() {
     const b64 = arrayBufferToBase64(await file.arrayBuffer());
     prof.reference_audio_base64 = b64;
     prof.reference_audio_filename = file.name;
+    delete prof.speaker_embedding_base64;
+    delete prof.speaker_embedding_name;
+    delete prof.speaker_reference_codes;
+    delete prof.speaker_reference_frames;
     prof.speaker_mode = 'clone';
     lastShownWarningKey = '';
     $('#pf-speaker-mode').value = 'clone';
@@ -1197,9 +1334,36 @@ async function init() {
       prof.conditioning_mode = state.cloningCaps.allowEmbedding ? 'embedding' : 'auto';
       $('#pf-cond-mode').value = prof.conditioning_mode;
     }
+    applyCloningCapabilitiesToUi(state.cloningCaps, prof);
     $('#pf-ref-status').textContent = `Nahrán vzorek: ${file.name}`;
-    toast(`Referenční nahrávka ${file.name} připojena (uložte profil).`, 'ok');
+    toast(`Referenční nahrávka ${file.name} připojena.`, 'ok');
     e.target.value = '';
+    if (state.cloningCaps.allowEmbedding) {
+      await runVoicePrecompute(prof, 'embedding', { auto: true });
+    }
+  });
+
+  $('#btn-precompute-embedding').addEventListener('click', async () => {
+    await runVoicePrecompute(getEditingProfile(), 'embedding', { auto: false });
+  });
+
+  $('#btn-precompute-reference').addEventListener('click', async () => {
+    await runVoicePrecompute(getEditingProfile(), 'reference', { auto: false });
+  });
+
+  $('#btn-clear-precomputed').addEventListener('click', async () => {
+    const prof = getEditingProfile();
+    if (!prof) return;
+    delete prof.speaker_embedding_base64;
+    delete prof.speaker_embedding_name;
+    delete prof.speaker_reference_codes;
+    delete prof.speaker_reference_frames;
+    if (state.profiles.some((p) => p.id === prof.id)) {
+      await saveUserProfile(prof);
+      state.profiles = await loadProfilesWithPresets();
+    }
+    loadProfileIntoForm(prof);
+    toast('Předpočítaný hlas byl odstraněn.');
   });
 
   $('#btn-save-profile').addEventListener('click', async () => {
@@ -1255,6 +1419,9 @@ async function init() {
       const items = Array.isArray(imported) ? imported : [imported];
       for (const item of items) {
         if (!item.id) item.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
+        if (item.speaker_embedding_base64) {
+          decodeFloat32NpyBase64(item.speaker_embedding_base64);
+        }
         await saveUserProfile(item);
       }
       state.profiles = await loadProfilesWithPresets();
@@ -1263,7 +1430,16 @@ async function init() {
       await setSetting('activeProfileId', items[0].id);
       renderProfileSelectors();
       loadProfileIntoForm(getEditingProfile());
-      toast(`Importován profil „${items[0].name || items[0].id}“.`, 'ok');
+      const hasPre = Boolean(
+        items[0].speaker_embedding_base64 ||
+          (Array.isArray(items[0].speaker_reference_codes) && items[0].speaker_reference_codes.length)
+      );
+      toast(
+        hasPre
+          ? `Importován přenosný profil „${items[0].name || items[0].id}“ (předpočítaný hlas, 0 MB VRAM navíc).`
+          : `Importován profil „${items[0].name || items[0].id}“.`,
+        'ok'
+      );
     } catch (err) {
       toast(`Neplatný JSON profilu: ${err?.message || err}`, 'error');
     }
@@ -1272,13 +1448,24 @@ async function init() {
 
   $('#btn-export-profile').addEventListener('click', () => {
     const prof = collectProfileFromForm(getEditingProfile());
-    const blob = new Blob([JSON.stringify(prof, null, 2)], { type: 'application/json' });
+    const hasPrecomputed = Boolean(
+      prof.speaker_embedding_base64 ||
+        (Array.isArray(prof.speaker_reference_codes) && prof.speaker_reference_codes.length)
+    );
+    const exportObj = { ...prof };
+    if (hasPrecomputed && exportObj.reference_audio_base64) {
+      delete exportObj.reference_audio_base64;
+    }
+    const blob = new Blob([JSON.stringify(exportObj, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `${prof.id}.profile.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
+    if (hasPrecomputed) {
+      toast('Exportován přenosný profil s předpočítaným hlasem (bez velkého WAV).', 'ok');
+    }
   });
 
   $('#btn-reset-presets').addEventListener('click', async () => {

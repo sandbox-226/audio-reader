@@ -26,15 +26,175 @@ export function isRawControl(controlId, controlsDoc = null) {
 }
 
 const BASE_MODEL_EST_BYTES = 900 * 1024 * 1024;
-const MIN_EMBEDDING_GPU_FREE_BYTES = 512 * 1024 * 1024; // needs >= 2048 MB WebGPU tier (KV-cache + MECT-B2 activations)
+const MIN_EMBEDDING_GPU_LIMIT_BYTES = 256 * 1024 * 1024; // isolated spk encoder (~45 MB weights + <= 61 MB activations for <= 15 s)
 const MIN_EMBEDDING_DISK_FREE_BYTES = 65 * 1024 * 1024; // spk shards on disk (~45 MB)
 const MIN_REFERENCE_FREE_BYTES = Math.round(2.75 * 1024 * 1024 * 1024); // needs 4096 MB WebGPU tier + ~2.75 GiB disk
+
+const BASE64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function bytesToBase64(bytes) {
+  if (typeof btoa === 'function') {
+    let bin = '';
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + step));
+    }
+    return btoa(bin);
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_ALPHA[(n >> 18) & 63];
+    out += BASE64_ALPHA[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? BASE64_ALPHA[(n >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? BASE64_ALPHA[n & 63] : '=';
+  }
+  return out;
+}
+
+function base64ToBytes(b64) {
+  let clean = String(b64 || '').trim();
+  if (clean.startsWith('data:')) {
+    const idx = clean.indexOf(',');
+    if (idx < 0) throw new Error('Neplatný data URL pro base64.');
+    clean = clean.slice(idx + 1);
+  }
+  clean = clean.replace(/\s+/g, '');
+  if (typeof atob === 'function') {
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  const cleanNoPad = clean.replace(/=+$/, '');
+  const pad = clean.length - cleanNoPad.length;
+  if (pad > 2 || clean.length % 4 !== 0) {
+    throw new Error('Neplatný formát base64.');
+  }
+  const out = new Uint8Array(Math.floor((cleanNoPad.length * 3) / 4));
+  let p = 0;
+  for (let i = 0; i < cleanNoPad.length; i += 4) {
+    const a = BASE64_ALPHA.indexOf(cleanNoPad[i]);
+    const b = BASE64_ALPHA.indexOf(cleanNoPad[i + 1]);
+    const c = i + 2 < cleanNoPad.length ? BASE64_ALPHA.indexOf(cleanNoPad[i + 2]) : 0;
+    const d = i + 3 < cleanNoPad.length ? BASE64_ALPHA.indexOf(cleanNoPad[i + 3]) : 0;
+    if (a < 0 || b < 0 || c < 0 || d < 0) {
+      throw new Error('Neplatný znak v base64.');
+    }
+    const n = (a << 18) | (b << 12) | (c << 6) | d;
+    out[p++] = (n >> 16) & 255;
+    if (i + 2 < cleanNoPad.length) out[p++] = (n >> 8) & 255;
+    if (i + 3 < cleanNoPad.length) out[p++] = n & 255;
+  }
+  return out;
+}
+
+export function encodeFloat32NpyBase64(values) {
+  const arr = values instanceof Float32Array ? values : Float32Array.from(values || []);
+  const dict = `{'descr': '<f4', 'fortran_order': False, 'shape': (${arr.length},), }`;
+  const unpaddedLen = 10 + dict.length + 1;
+  const totalHeaderLen = Math.ceil(unpaddedLen / 64) * 64;
+  const headerLen = totalHeaderLen - 10;
+  const padLen = totalHeaderLen - unpaddedLen;
+  const headerText = `${dict}${' '.repeat(padLen)}\n`;
+
+  const buf = new ArrayBuffer(totalHeaderLen + arr.byteLength);
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  u8[0] = 0x93;
+  const magic = 'NUMPY';
+  for (let i = 0; i < magic.length; i++) u8[1 + i] = magic.charCodeAt(i);
+  u8[6] = 1;
+  u8[7] = 0;
+  dv.setUint16(8, headerLen, true);
+  for (let i = 0; i < headerText.length; i++) u8[10 + i] = headerText.charCodeAt(i);
+
+  let off = totalHeaderLen;
+  for (let i = 0; i < arr.length; i++) {
+    dv.setFloat32(off, arr[i], true);
+    off += 4;
+  }
+  return bytesToBase64(u8);
+}
+
+export function decodeFloat32NpyBase64(b64) {
+  const u8 = base64ToBytes(b64);
+  if (
+    u8.length < 10 ||
+    u8[0] !== 0x93 ||
+    String.fromCharCode(...u8.subarray(1, 6)) !== 'NUMPY'
+  ) {
+    throw new Error('Neplatná hlavička .npy souboru.');
+  }
+  const major = u8[6];
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let headerLen = 0;
+  let dataOffset = 0;
+  if (major === 1) {
+    headerLen = dv.getUint16(8, true);
+    dataOffset = 10 + headerLen;
+  } else if ((major === 2 || major === 3) && u8.length >= 12) {
+    headerLen = dv.getUint32(8, true);
+    dataOffset = 12 + headerLen;
+  } else {
+    throw new Error(`Nepodporovaná verze .npy (${major}).`);
+  }
+  if (dataOffset > u8.length) {
+    throw new Error('Poškozený .npy soubor (zkrácená hlavička).');
+  }
+  const headerStr = String.fromCharCode(...u8.subarray(dataOffset - headerLen, dataOffset));
+  const descrMatch = /'descr'\s*:\s*'([^']+)'/.exec(headerStr);
+  const orderMatch = /'fortran_order'\s*:\s*(True|False)/.exec(headerStr);
+  const shapeMatch = /'shape'\s*:\s*\(([^)]*)\)/.exec(headerStr);
+  if (!descrMatch || !orderMatch || !shapeMatch) {
+    throw new Error('Neúplná metadata .npy hlavičky.');
+  }
+  if (descrMatch[1] !== '<f4') {
+    throw new Error(`Nepodporovaný dtype v .npy (${descrMatch[1]}), očekáváno <f4.`);
+  }
+  if (orderMatch[1] !== 'False') {
+    throw new Error('Nepodporovaný Fortran order v .npy.');
+  }
+  const dims = (shapeMatch[1].match(/\d+/g) || []).map(Number);
+  if (dims.length !== 1 || !Number.isFinite(dims[0])) {
+    throw new Error(`Očekáváno 1D pole embeddingu, nalezen tvar (${dims.join(', ')}).`);
+  }
+  const count = dims[0];
+  if (dataOffset + count * 4 > u8.length) {
+    throw new Error('Zkrácená data v .npy souboru.');
+  }
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = dv.getFloat32(dataOffset + i * 4, true);
+  }
+  return out;
+}
+
+export function packReferenceCodes(flatCodes, codebooks = 10, maxFrames = 300) {
+  if (!flatCodes || !flatCodes.length || codebooks <= 0) return [];
+  const totalFrames = Math.floor(flatCodes.length / codebooks);
+  const frames = Math.min(totalFrames, maxFrames);
+  const out = new Array(frames);
+  for (let f = 0; f < frames; f++) {
+    const row = new Array(codebooks);
+    const base = f * codebooks;
+    for (let c = 0; c < codebooks; c++) {
+      row[c] = Number(flatCodes[base + c]) | 0;
+    }
+    out[f] = row;
+  }
+  return out;
+}
 
 export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) {
   if (mode === 'remote') {
     return {
       allowEmbedding: true,
       allowReference: true,
+      isolatedEmbedding: false,
       gpuLimitBytes: null,
       gpuFreeBytes: null,
       freeQuotaBytes: cache?.freeQuotaBytes ?? null,
@@ -62,9 +222,11 @@ export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) 
   const isMobileUa =
     typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
 
+  // Isolated spk extraction runs in its own GPUDevice with <= 15s trim (~61 MB peak buffer)
+  // and immediately calls destroy(), so even 1024 MB devices can extract 192D embeddings.
   const gpuAllowsEmbedding =
     gpuLimitBytes !== null
-      ? gpuLimitBytes > 1024 * 1024 * 1024 && gpuFreeBytes >= MIN_EMBEDDING_GPU_FREE_BYTES
+      ? gpuLimitBytes >= MIN_EMBEDDING_GPU_LIMIT_BYTES
       : !isMobileUa;
   const gpuAllowsReference =
     gpuLimitBytes !== null
@@ -89,10 +251,14 @@ export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) 
 
   const allowEmbedding = gpuAllowsEmbedding && diskAllowsEmbedding;
   const allowReference = gpuAllowsReference && diskAllowsReference;
+  const isolatedEmbedding = Boolean(
+    mode === 'webgpu' && gpuLimitBytes !== null && gpuLimitBytes <= 1024 * 1024 * 1024
+  );
 
   return {
     allowEmbedding,
     allowReference,
+    isolatedEmbedding,
     gpuLimitBytes,
     gpuFreeBytes,
     freeQuotaBytes,
@@ -111,6 +277,9 @@ export function computeProfileSignature(profile) {
     speaker_id: profile.speaker_id || '',
     has_ref: Boolean(profile.reference_audio_base64),
     ref_name: profile.reference_audio_filename || '',
+    has_emb: Boolean(profile.speaker_embedding_base64),
+    emb_sig: profile.speaker_embedding_base64 ? String(profile.speaker_embedding_base64).slice(0, 32) : '',
+    ref_codes_len: Array.isArray(profile.speaker_reference_codes) ? profile.speaker_reference_codes.length : 0,
     language: profile.language || 'cs',
     use_textnorm: profile.use_textnorm !== false,
     use_custom_dict: profile.use_custom_dict !== false,
@@ -162,6 +331,7 @@ export class ZonosBrowserEngine {
     this.cloningCapabilities = {
       allowEmbedding: true,
       allowReference: true,
+      isolatedEmbedding: false,
       gpuLimitBytes: null,
       gpuFreeBytes: null,
       freeQuotaBytes: null,
@@ -181,6 +351,7 @@ export class ZonosBrowserEngine {
     this.cloningCapabilities = {
       allowEmbedding: Boolean(caps.allowEmbedding),
       allowReference: Boolean(caps.allowReference),
+      isolatedEmbedding: Boolean(caps.isolatedEmbedding),
       gpuLimitBytes: caps.gpuLimitBytes ?? null,
       gpuFreeBytes: caps.gpuFreeBytes ?? null,
       freeQuotaBytes: caps.freeQuotaBytes ?? null,
@@ -409,6 +580,12 @@ export class ZonosBrowserEngine {
 
     const caps = this.cloningCapabilities || { allowEmbedding: true, allowReference: true };
     const canClone = caps.allowEmbedding || caps.allowReference;
+    const hasPrecomputedEmb = Boolean(profile?.speaker_embedding_base64);
+    const hasPrecomputedRef =
+      Array.isArray(profile?.speaker_reference_codes) && profile.speaker_reference_codes.length > 0;
+    const hasRawAudio = Boolean(profile?.reference_audio_base64);
+    const hasAnyCloneSource = hasPrecomputedEmb || hasPrecomputedRef || hasRawAudio;
+
     const resolveFallbackSpeakerId = () => {
       const candidate = profile?.speaker_id;
       if (candidate && (!this.speakers.length || this.speakers.some((s) => s.id === candidate))) {
@@ -417,23 +594,11 @@ export class ZonosBrowserEngine {
       return this.speakers[0]?.id || candidate || null;
     };
 
-    // Speaker resolution (with graceful fallback when a clone profile lacks uploaded audio or browser quota)
-    if (profile?.speaker_mode === 'clone' && profile?.reference_audio_base64 && canClone) {
-      payload.speaker_audio_base64 = profile.reference_audio_base64;
-      payload.speaker_audio_name = profile.reference_audio_filename || 'reference.wav';
-    } else {
-      if (profile?.speaker_mode === 'clone' && profile?.reference_audio_base64 && !canClone) {
-        warnings.push(
-          'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
-        );
-      } else if (profile?.speaker_mode === 'clone' && !profile?.reference_audio_base64) {
-        warnings.push(
-          'Profil je nastaven na klonování, ale v prohlížeči nemá nahraný vzorek WAV — použit záložní vestavěný hlas.'
-        );
-      }
+    const useFallbackSpeaker = (reason) => {
+      if (reason) warnings.push(reason);
       const spkId = resolveFallbackSpeakerId();
       if (spkId) payload.speaker_embedding_id = spkId;
-    }
+    };
 
     // Steering controls & automatic speaker_mode=embedding switch for raw speaker controls
     const activeControls = {};
@@ -446,33 +611,107 @@ export class ZonosBrowserEngine {
     const rawKeys = Object.keys(activeControls).filter((k) => isRawControl(k, this.controlsDoc));
     const condMode = profile?.conditioning_mode || 'auto';
 
-    if (condMode === 'embedding') {
+    const attachPrecomputedEmbedding = () => {
+      payload.speaker_embedding_base64 = profile.speaker_embedding_base64;
+      payload.speaker_embedding_name =
+        profile.speaker_embedding_name || profile.reference_audio_filename || 'speaker.npy';
       payload.speaker_mode = 'embedding';
-    } else if (condMode === 'reference') {
-      if (caps.allowReference) {
-        payload.speaker_mode = 'reference';
-        if (rawKeys.length) {
-          for (const rk of rawKeys) delete activeControls[rk];
-          warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+    };
+
+    const attachPrecomputedReference = () => {
+      payload.speaker_reference_codes = profile.speaker_reference_codes;
+      payload.speaker_mode = 'reference';
+      if (rawKeys.length) {
+        for (const rk of rawKeys) delete activeControls[rk];
+        warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+      }
+    };
+
+    const attachRawAudio = (mode) => {
+      payload.speaker_audio_base64 = profile.reference_audio_base64;
+      payload.speaker_audio_name = profile.reference_audio_filename || 'reference.wav';
+      payload.speaker_mode = mode;
+      if (mode === 'reference' && rawKeys.length) {
+        for (const rk of rawKeys) delete activeControls[rk];
+        warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+      }
+    };
+
+    if (profile?.speaker_mode === 'clone') {
+      if (!hasAnyCloneSource) {
+        useFallbackSpeaker(
+          'Profil je nastaven na klonování, ale v prohlížeči nemá nahraný vzorek WAV ani předpočítaný hlas — použit záložní vestavěný hlas.'
+        );
+      } else if (condMode === 'reference') {
+        if (hasPrecomputedRef) {
+          attachPrecomputedReference();
+        } else if (caps.allowReference && hasRawAudio) {
+          attachRawAudio('reference');
+        } else if (hasPrecomputedEmb) {
+          attachPrecomputedEmbedding();
+          warnings.push(
+            'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit předpočítaný Speaker embedding (192D).'
+          );
+        } else if (caps.allowEmbedding && hasRawAudio) {
+          attachRawAudio('embedding');
+          warnings.push(
+            'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).'
+          );
+        } else {
+          useFallbackSpeaker(
+            'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
+          );
+        }
+      } else if (condMode === 'embedding' || rawKeys.length > 0) {
+        if (hasPrecomputedEmb) {
+          attachPrecomputedEmbedding();
+        } else if (caps.allowEmbedding && hasRawAudio) {
+          attachRawAudio('embedding');
+        } else if (hasPrecomputedRef && !rawKeys.length) {
+          attachPrecomputedReference();
+        } else {
+          useFallbackSpeaker(
+            canClone
+              ? 'Nedostatek volné paměti pro Speaker embedding (~45 MB) — použit záložní vestavěný hlas.'
+              : 'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
+          );
         }
       } else {
-        payload.speaker_mode = 'embedding';
-        warnings.push(
-          'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).'
-        );
+        // condMode === 'auto' without raw controls
+        if (hasPrecomputedRef) {
+          attachPrecomputedReference();
+        } else if (caps.allowReference && hasRawAudio) {
+          attachRawAudio('reference');
+        } else if (hasPrecomputedEmb) {
+          attachPrecomputedEmbedding();
+        } else if (caps.allowEmbedding && hasRawAudio) {
+          attachRawAudio('embedding');
+        } else {
+          useFallbackSpeaker(
+            'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
+          );
+        }
       }
-    } else if (rawKeys.length || (payload.speaker_audio_base64 && !caps.allowReference)) {
-      payload.speaker_mode = 'embedding';
-    }
-
-    if (payload.speaker_audio_base64 && payload.speaker_mode === 'embedding' && !caps.allowEmbedding) {
-      delete payload.speaker_audio_base64;
-      delete payload.speaker_audio_name;
-      const spkId = resolveFallbackSpeakerId();
-      if (spkId) payload.speaker_embedding_id = spkId;
-      warnings.push(
-        'Nedostatek volné paměti pro Speaker embedding (~45 MB) — použit záložní vestavěný hlas.'
-      );
+    } else {
+      useFallbackSpeaker(null);
+      if (condMode === 'embedding') {
+        payload.speaker_mode = 'embedding';
+      } else if (condMode === 'reference') {
+        if (caps.allowReference) {
+          payload.speaker_mode = 'reference';
+          if (rawKeys.length) {
+            for (const rk of rawKeys) delete activeControls[rk];
+            warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+          }
+        } else {
+          payload.speaker_mode = 'embedding';
+          warnings.push(
+            'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).'
+          );
+        }
+      } else if (rawKeys.length) {
+        payload.speaker_mode = 'embedding';
+      }
     }
 
     if (Object.keys(activeControls).length) {
@@ -489,11 +728,115 @@ export class ZonosBrowserEngine {
       }
     }
 
-    if (!payload.speaker_audio_base64 && !payload.speaker_embedding_id) {
+    if (
+      !payload.speaker_audio_base64 &&
+      !payload.speaker_embedding_base64 &&
+      !payload.speaker_reference_codes &&
+      !payload.speaker_embedding_id
+    ) {
       payload.speaker_cfg_scale = 1.0;
     }
 
     return { payload, warnings };
+  }
+
+  async _ensureWebMod() {
+    if (!this._webMod) {
+      this._webMod = await import('../web-engine/engine.js');
+      this._webMod.engine.onEncoderProgress((p) => {
+        for (const cb of this._encoderProgressListeners) cb(p);
+      });
+      this._webMod.engine.onFatal((msg) => {
+        this.lastError = msg;
+        this.ready = false;
+        this._emitState();
+      });
+    }
+    return this._webMod;
+  }
+
+  async extractVoiceEmbedding(audioBase64, { filename = 'reference.wav', onProgress = null } = {}) {
+    if (!audioBase64) throw new Error('Chybí referenční nahrávka pro výpočet embeddingu.');
+    const baseName = String(filename || 'reference').replace(/\.[^.]+$/, '');
+    const embeddingName = `${baseName || 'speaker'}.npy`;
+
+    if (this.mode === 'remote') {
+      const sessionId = 'epub-reader-precompute';
+      const createRes = await fetch(`${this.remoteUrl}/v2/speakers`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-tts-session-id': sessionId,
+        },
+        body: JSON.stringify({
+          speaker_audio_base64: audioBase64,
+          speaker_audio_name: filename,
+          label: baseName || 'speaker',
+        }),
+      });
+      if (!createRes.ok) {
+        throw new Error(`Vzdálené uložení vzorku selhalo (${createRes.status}).`);
+      }
+      const created = await createRes.json();
+      const embRes = await fetch(`${this.remoteUrl}/v2/speakers/${encodeURIComponent(created.id)}/embedding`, {
+        headers: { 'x-tts-session-id': sessionId },
+      });
+      if (!embRes.ok) {
+        throw new Error(`Vzdálený výpočet embeddingu selhal (${embRes.status}).`);
+      }
+      const embJson = await embRes.json();
+      const arr = Float32Array.from(embJson.embedding || []);
+      return {
+        embeddingBase64: encodeFloat32NpyBase64(arr),
+        embeddingName,
+        dim: arr.length,
+        seconds: null,
+      };
+    }
+
+    await requestPersistentStorage();
+    const mod = await this._ensureWebMod();
+    const maxSeconds = this.cloningCapabilities?.isolatedEmbedding ? 15 : 30;
+    const res = await mod.extractVoiceIsolated({
+      kind: 'embedding',
+      audioBase64,
+      base: this.modelsUrl,
+      cache: true,
+      maxSeconds,
+      onProgress,
+    });
+    return {
+      embeddingBase64: encodeFloat32NpyBase64(res.embedding),
+      embeddingName,
+      dim: res.embedding.length,
+      seconds: res.seconds,
+    };
+  }
+
+  async extractVoiceReferenceCodes(audioBase64, { onProgress = null } = {}) {
+    if (!audioBase64) throw new Error('Chybí referenční nahrávka pro výpočet referenčních kódů.');
+    if (this.mode === 'remote') {
+      throw new Error('Předpočítání referenčních kódů v prohlížeči vyžaduje režim WebGPU (≥ 4096 MB).');
+    }
+    if (!this.cloningCapabilities?.allowReference) {
+      throw new Error('Referenční prefix vyžaduje WebGPU ≥ 4096 MB a ~2,8 GB volného úložiště.');
+    }
+    await requestPersistentStorage();
+    const mod = await this._ensureWebMod();
+    const res = await mod.extractVoiceIsolated({
+      kind: 'reference',
+      audioBase64,
+      base: this.modelsUrl,
+      cache: true,
+      maxSeconds: 20,
+      onProgress,
+    });
+    const referenceCodes = packReferenceCodes(res.codes, res.codebooks || 10, 300);
+    return {
+      referenceCodes,
+      frames: referenceCodes.length,
+      seconds: res.seconds,
+    };
   }
 
   /**
@@ -530,7 +873,7 @@ export class ZonosBrowserEngine {
 
     const next = this._queue.then(run, run);
     // Keep queue alive even if a task rejects/aborts
-    this._queue = next.catch(() => {});
+    this._queue = next.catch(() => { });
     return next;
   }
 }
