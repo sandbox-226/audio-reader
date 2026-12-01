@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = 'v0.1.2';
+const APP_VERSION = 'v0.1.3';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   './',
@@ -14,6 +14,7 @@ const SHELL_ASSETS = [
   './presets/profiles.json',
   './presets/dictionary.json',
   './js/app.js',
+  './js/i18n.js',
   './js/storage.js',
   './js/epub.js',
   './js/text-norm.js',

@@ -122,6 +122,22 @@ body {
   overflow: hidden;
 }
 
+.lang-select {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-elev);
+  color: var(--text);
+  padding: 0.24rem 0.5rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.25;
+}
+.lang-select:hover {
+  background: var(--accent-soft);
+}
+
 /* ---------------- Buttons & Pills ---------------- */
 .btn {
   appearance: none;
