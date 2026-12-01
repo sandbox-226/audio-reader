@@ -658,6 +658,32 @@ body {
   margin: 1.25rem 0;
 }
 
+.dict-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.65rem;
+}
+.dict-header h3 {
+  margin: 0;
+}
+.dict-toolbar-btns {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.dict-import-mode {
+  padding: 0.22rem 0.45rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.78rem;
+}
+
 .dict-add-bar {
   display: flex;
   flex-wrap: wrap;

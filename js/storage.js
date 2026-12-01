@@ -148,14 +148,29 @@ export async function resetPresetsToDefaults() {
   await txReq('dictionary', 'readwrite', (s) => s.clear());
 }
 
-export async function loadDictionaryWithPresets() {
-  let presets = [];
+async function fetchPresetDictionary() {
   try {
     const res = await fetch('./presets/dictionary.json');
-    if (res.ok) presets = await res.json();
+    if (res.ok) {
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    }
   } catch (err) {
     console.warn('Nelze načíst presets/dictionary.json:', err);
   }
+  return [];
+}
+
+function makeStorageDictId() {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(16).slice(2, 10).padEnd(8, '0').slice(0, 8);
+  return `dict-${suffix}`;
+}
+
+export async function loadDictionaryWithPresets() {
+  const presets = await fetchPresetDictionary();
   const stored = (await txReq('dictionary', 'readonly', (s) => s.getAll())) || [];
   if (!stored.length) return presets;
   const byId = new Map();
@@ -170,10 +185,53 @@ export async function loadDictionaryWithPresets() {
 export async function saveDictionaryEntry(entry) {
   const item = {
     ...entry,
-    id: entry.id || `dict-${crypto.randomUUID().slice(0, 8)}`,
+    id: entry.id || makeStorageDictId(),
   };
+  delete item._deleted;
   await txReq('dictionary', 'readwrite', (s) => s.put(item));
   return item;
+}
+
+export async function saveDictionaryEntries(entries) {
+  const items = (Array.isArray(entries) ? entries : []).map((entry) => {
+    const item = {
+      ...entry,
+      id: entry?.id || makeStorageDictId(),
+    };
+    delete item._deleted;
+    return item;
+  });
+  await txReq('dictionary', 'readwrite', (s) => {
+    for (const item of items) {
+      s.put(item);
+    }
+  });
+  return items;
+}
+
+export async function replaceDictionaryEntries(entries) {
+  const presets = await fetchPresetDictionary();
+  const items = (Array.isArray(entries) ? entries : []).map((entry) => {
+    const item = {
+      ...entry,
+      id: entry?.id || makeStorageDictId(),
+    };
+    delete item._deleted;
+    return item;
+  });
+  const importedIds = new Set(items.map((e) => e.id));
+  await txReq('dictionary', 'readwrite', (s) => {
+    s.clear();
+    for (const p of presets) {
+      if (p?.id && !importedIds.has(p.id)) {
+        s.put({ id: p.id, _deleted: true });
+      }
+    }
+    for (const item of items) {
+      s.put(item);
+    }
+  });
+  return items;
 }
 
 export async function deleteDictionaryEntry(entryId) {

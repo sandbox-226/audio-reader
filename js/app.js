@@ -17,14 +17,22 @@ import {
   listBookSummaries,
   loadDictionaryWithPresets,
   loadProfilesWithPresets,
+  replaceDictionaryEntries,
   resetPresetsToDefaults,
   saveBookRecord,
+  saveDictionaryEntries,
   saveDictionaryEntry,
   saveUserProfile,
   setSetting,
   updateBookProgress,
 } from './storage.js';
-import { buildChapterChunks, normalizeTextForTts, SUPPORTED_UI_LANGUAGES } from './text-norm.js';
+import {
+  buildChapterChunks,
+  normalizeTextForTts,
+  parseImportedDictionaryJson,
+  serializeDictionaryForExport,
+  SUPPORTED_UI_LANGUAGES,
+} from './text-norm.js';
 import {
   computeProfileSignature,
   decodeFloat32NpyBase64,
@@ -34,7 +42,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.3';
+const APP_VERSION = 'v0.1.5';
 
 const CURATED_STEERING_CONTROLS = [
   { id: 'pitch.pitch', label: 'Výška hlasu (pitch)', min: -2.5, max: 2.5, step: 0.05 },
@@ -1718,6 +1726,62 @@ async function init() {
     } finally {
       btn.disabled = false;
       btn.textContent = t('profiles.testBtn');
+    }
+  });
+
+  $('#btn-export-dict').addEventListener('click', () => {
+    const exportList = serializeDictionaryForExport(state.dictionary);
+    if (!exportList.length) {
+      toast(t('profiles.dictExportEmpty'), 'info');
+      return;
+    }
+    const blob = new Blob([JSON.stringify(exportList, null, 2) + '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'dictionary.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(t('profiles.dictExportedToast', { count: exportList.length }), 'ok');
+  });
+
+  $('#btn-import-dict').addEventListener('click', () => $('#file-dict-json').click());
+  $('#file-dict-json').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const mode = $('#dict-import-mode').value === 'replace' ? 'replace' : 'merge';
+      const parsed = parseImportedDictionaryJson(text, mode === 'merge' ? state.dictionary : []);
+      if (!parsed.length) {
+        toast(t('profiles.dictImportEmpty'), 'error');
+        return;
+      }
+      if (mode === 'replace') {
+        await replaceDictionaryEntries(parsed);
+        state.dictionary = await loadDictionaryWithPresets();
+        toast(t('profiles.dictImportedReplaceToast', { count: parsed.length }), 'ok');
+      } else {
+        const existingIds = new Set(state.dictionary.map((item) => item.id));
+        const updated = parsed.filter((item) => existingIds.has(item.id)).length;
+        const added = parsed.length - updated;
+        await saveDictionaryEntries(parsed);
+        state.dictionary = await loadDictionaryWithPresets();
+        toast(
+          t('profiles.dictImportedMergeToast', {
+            count: parsed.length,
+            added,
+            updated,
+          }),
+          'ok'
+        );
+      }
+      renderDictionaryList();
+      if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    } catch (err) {
+      toast(t('profiles.dictImportInvalid', { msg: err?.message || err }), 'error');
+    } finally {
+      e.target.value = '';
     }
   });
 

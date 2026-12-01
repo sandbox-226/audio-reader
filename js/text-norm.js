@@ -356,6 +356,151 @@ export function applyCustomDictionary(text, entries, language, stage) {
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
+const VALID_DICT_MATCH_TYPES = new Set(['word', 'phrase', 'regex']);
+const VALID_DICT_STAGES = new Set(['before_norm', 'after_norm']);
+
+function generateDictEntryId() {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(16).slice(2, 10).padEnd(8, '0').slice(0, 8);
+  return `dict-${suffix}`;
+}
+
+function dictEntrySignature(entry) {
+  const lang = typeof entry?.language === 'string' && entry.language.trim() ? entry.language.trim() : '*';
+  return `${entry?.pattern}\0${entry?.match_type || 'word'}\0${Boolean(entry?.case_sensitive)}\0${lang}\0${entry?.stage || 'before_norm'}`;
+}
+
+export function serializeDictionaryForExport(entries) {
+  if (!Array.isArray(entries)) return [];
+  const out = [];
+  for (const e of entries) {
+    if (!e || e._deleted) continue;
+    if (typeof e.pattern !== 'string' || !e.pattern.trim().length) continue;
+    const matchType = VALID_DICT_MATCH_TYPES.has(e.match_type) ? e.match_type : 'word';
+    const stage = VALID_DICT_STAGES.has(e.stage) ? e.stage : 'before_norm';
+    const language = typeof e.language === 'string' && e.language.trim() ? e.language.trim() : '*';
+    out.push({
+      id: typeof e.id === 'string' && e.id.trim() ? e.id.trim() : generateDictEntryId(),
+      pattern: e.pattern,
+      replacement: typeof e.replacement === 'string' ? e.replacement : '',
+      match_type: matchType,
+      case_sensitive: Boolean(e.case_sensitive),
+      language,
+      stage,
+      enabled: e.enabled === undefined ? true : Boolean(e.enabled),
+      note: typeof e.note === 'string' ? e.note : '',
+    });
+  }
+  return out;
+}
+
+export function parseImportedDictionaryJson(rawInput, existingEntries = []) {
+  let data = rawInput;
+  if (typeof rawInput === 'string') {
+    const clean = rawInput.replace(/^\uFEFF/, '');
+    data = JSON.parse(clean);
+  }
+
+  let rawList;
+  if (Array.isArray(data)) {
+    rawList = data;
+  } else if (data && typeof data === 'object') {
+    if (Array.isArray(data.entries)) {
+      rawList = data.entries;
+    } else if (Array.isArray(data.dictionary)) {
+      rawList = data.dictionary;
+    } else if (typeof data.pattern === 'string') {
+      rawList = [data];
+    } else {
+      throw new Error('Expected a JSON array of rules (or an object with "entries")');
+    }
+  } else {
+    throw new Error('Expected a JSON array of rules (or an object with "entries")');
+  }
+
+  const sigToId = new Map();
+  if (Array.isArray(existingEntries)) {
+    for (const ex of existingEntries) {
+      if (ex && !ex._deleted && typeof ex.pattern === 'string' && ex.id) {
+        sigToId.set(dictEntrySignature(ex), ex.id);
+      }
+    }
+  }
+
+  const byId = new Map();
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`Rule #${i + 1} must be an object`);
+    }
+    if (typeof item.pattern !== 'string' || !item.pattern.trim().length) {
+      throw new Error(`Rule #${i + 1} is missing a non-empty "pattern"`);
+    }
+    const pattern = item.pattern;
+
+    let replacement = '';
+    if (item.replacement !== undefined && item.replacement !== null) {
+      if (typeof item.replacement !== 'string') {
+        throw new Error(`Rule #${i + 1} has non-string "replacement"`);
+      }
+      replacement = item.replacement;
+    }
+
+    const matchType = item.match_type === undefined ? 'word' : item.match_type;
+    if (typeof matchType !== 'string' || !VALID_DICT_MATCH_TYPES.has(matchType)) {
+      throw new Error(`Rule #${i + 1} has invalid "match_type": ${String(matchType)}`);
+    }
+
+    const stage = item.stage === undefined ? 'before_norm' : item.stage;
+    if (typeof stage !== 'string' || !VALID_DICT_STAGES.has(stage)) {
+      throw new Error(`Rule #${i + 1} has invalid "stage": ${String(stage)}`);
+    }
+
+    const caseSensitive = Boolean(item.case_sensitive);
+    const language =
+      typeof item.language === 'string' && item.language.trim() ? item.language.trim() : '*';
+    const enabled = item.enabled === undefined ? true : Boolean(item.enabled);
+    const note = typeof item.note === 'string' ? item.note : '';
+
+    if (matchType === 'regex') {
+      try {
+        new RegExp(pattern, caseSensitive ? 'gu' : 'giu');
+      } catch (err) {
+        throw new Error(`Rule #${i + 1} has invalid regex "${pattern}": ${err?.message || err}`);
+      }
+    }
+
+    const normalized = {
+      id: '',
+      pattern,
+      replacement,
+      match_type: matchType,
+      case_sensitive: caseSensitive,
+      language,
+      stage,
+      enabled,
+      note,
+    };
+
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (rawId) {
+      normalized.id = rawId;
+    } else {
+      const matchedId = sigToId.get(dictEntrySignature(normalized));
+      normalized.id = matchedId || generateDictEntryId();
+    }
+
+    if (byId.has(normalized.id)) {
+      byId.delete(normalized.id);
+    }
+    byId.set(normalized.id, normalized);
+  }
+
+  return Array.from(byId.values());
+}
+
 export function normalizeTextForTts(text, { language = 'cs', useTextNorm = true, useCustomDict = true, dictionary = [] } = {}) {
   let out = String(text || '').replace(/\u00a0/g, ' ').trim();
   if (!out) return '';

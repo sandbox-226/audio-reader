@@ -22,7 +22,7 @@
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol" data-i18n="topbar.toc" data-i18n-title="topbar.tocTitle">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
-      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.3</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.5</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm" data-i18n="topbar.openEpub">📂 Otevřít EPUB</button>
@@ -316,7 +316,18 @@
 
       <hr class="divider">
 
-      <h3 data-i18n="profiles.dictTitle">Uživatelský slovník výslovnosti</h3>
+      <div class="dict-header">
+        <h3 data-i18n="profiles.dictTitle">Uživatelský slovník výslovnosti</h3>
+        <div class="dict-toolbar-btns">
+          <select id="dict-import-mode" class="dict-import-mode" aria-label="Režim importu slovníku" title="Režim importu slovníku" data-i18n-aria-label="profiles.dictImportModeAria" data-i18n-title="profiles.dictImportModeAria">
+            <option value="merge" data-i18n="profiles.dictImportMerge">Import: Sloučit</option>
+            <option value="replace" data-i18n="profiles.dictImportReplace">Import: Nahradit vše</option>
+          </select>
+          <button type="button" id="btn-import-dict" class="btn ghost btn-xs" title="Importovat pravidla slovníku ze souboru JSON (kompatibilní s data/dictionary.json)" data-i18n="profiles.dictImportBtn" data-i18n-title="profiles.dictImportTitle">📥 Import JSON</button>
+          <input type="file" id="file-dict-json" accept=".json,application/json" hidden>
+          <button type="button" id="btn-export-dict" class="btn ghost btn-xs" title="Exportovat aktuální slovník výslovnosti jako soubor JSON" data-i18n="profiles.dictExportBtn" data-i18n-title="profiles.dictExportTitle">📤 Export JSON</button>
+        </div>
+      </div>
       <div class="dict-add-bar">
         <input type="text" id="dict-pattern" placeholder="Hledaný výraz (např. Wi-Fi)" data-i18n-placeholder="profiles.dictPatternPlaceholder">
         <input type="text" id="dict-replacement" placeholder="Jak vyslovit (např. wajfaj)" data-i18n-placeholder="profiles.dictReplacementPlaceholder">
