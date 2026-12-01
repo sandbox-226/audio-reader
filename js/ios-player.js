@@ -57,6 +57,7 @@ export class AudiobookPlayer {
     this._abortController = null;
     this._wakeLock = null;
     this._unlocked = false;
+    this._activePlaybackReady = false;
 
     this._bindAudioEvents();
     this._bindMediaSession();
@@ -69,7 +70,8 @@ export class AudiobookPlayer {
 
   _bindAudioEvents() {
     this.mainAudio.addEventListener('ended', () => {
-      if (!this.playing) return;
+      if (!this.playing || !this._activePlaybackReady) return;
+      this._activePlaybackReady = false;
       this._advanceToNextChunk();
     });
 
@@ -82,9 +84,14 @@ export class AudiobookPlayer {
     });
 
     this.mainAudio.addEventListener('pause', () => {
-      // Handle system-initiated pause (e.g. headphones unplugged or phone call ended without resume)
-      if (this.playing && this.mainAudio.ended === false && this._switchingSrc !== true) {
-        // Give a tiny check: if paused externally from Lock Screen while not switching tracks
+      // Handle system-initiated pause (e.g. AirPods unplugged, Lock Screen pause, or phone call)
+      if (
+        this.playing &&
+        this._activePlaybackReady &&
+        !this.mainAudio.ended &&
+        this._switchingSrc !== true
+      ) {
+        this.pause();
       }
     });
   }
@@ -207,7 +214,7 @@ export class AudiobookPlayer {
       if (!this.mainAudio.src) {
         this.mainAudio.src = this.keepaliveUrl;
         this.mainAudio.play().then(() => {
-          if (!this.playing) this.mainAudio.pause();
+          if (!this._activePlaybackReady) this.mainAudio.pause();
         }).catch(() => {});
       }
       this._unlocked = true;
@@ -346,6 +353,7 @@ export class AudiobookPlayer {
       this.playing = true;
       this.keepaliveAudio.play().catch(() => {});
       await this.mainAudio.play();
+      this._activePlaybackReady = true;
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
       this._acquireWakeLock();
       this._emit('state', { playing: true, chunkIndex: this.chunkIndex });
@@ -353,6 +361,7 @@ export class AudiobookPlayer {
       return;
     }
 
+    this._activePlaybackReady = false;
     this._sessionToken += 1;
     const token = this._sessionToken;
     this._abortController?.abort();
@@ -370,6 +379,7 @@ export class AudiobookPlayer {
 
   async _playCurrentChunk(token) {
     if (token !== this._sessionToken || !this.playing) return;
+    this._activePlaybackReady = false;
     this._updateMediaMetadata();
     this._emit('chunk-active', {
       chapterIndex: this.chapterIndex,
@@ -397,6 +407,7 @@ export class AudiobookPlayer {
       this.mainAudio.preservesPitch = true;
       this.mainAudio.playbackRate = this.playbackRate;
       await this.mainAudio.play();
+      this._activePlaybackReady = true;
       this._switchingSrc = false;
       this._updateMediaPositionState();
     } catch (err) {
@@ -423,6 +434,7 @@ export class AudiobookPlayer {
 
   pause() {
     this.playing = false;
+    this._activePlaybackReady = false;
     this._sessionToken += 1;
     try {
       this.mainAudio.pause();

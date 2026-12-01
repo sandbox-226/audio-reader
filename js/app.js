@@ -154,6 +154,8 @@ const state = {
 
 const zonos = new ZonosBrowserEngine();
 let player = null;
+let lastShownWarningKey = '';
+let samplePreviewBlobUrl = null;
 
 // ------------------------------------------------------------------ Helpers
 function toast(message, kind = 'info') {
@@ -205,7 +207,27 @@ async function hashArrayBufferHex(buffer) {
 async function registerServiceWorker() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     try {
-      await navigator.serviceWorker.register('./sw.js', { scope: './' });
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloading) return;
+        if (!player?.playing && !player?.prebufferingChapter) {
+          reloading = true;
+          location.reload();
+        } else {
+          toast('Byla stažena nová verze aplikace — projeví se po obnovení stránky.', 'info');
+        }
+      });
+      const reg = await navigator.serviceWorker.register('./sw.js', {
+        scope: './',
+        updateViaCache: 'none',
+      });
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          reg.update().catch(() => {});
+        }
+      });
     } catch (err) {
       console.warn('Registrace Service Workeru přeskočena:', err);
     }
@@ -227,9 +249,10 @@ function applyFontSize(px) {
 }
 
 // ------------------------------------------------------------------ Model & Disk Cache UI
-function formatLimitReason(gpuOk, diskOk, caps) {
-  if (gpuOk === false && caps.gpuFreeBytes !== null) {
-    return `WebGPU buffer volno ${formatBytes(caps.gpuFreeBytes)}`;
+function formatLimitReason(gpuOk, diskOk, caps, minGpuMB = 2048) {
+  if (gpuOk === false && caps.gpuLimitBytes !== null) {
+    const curMB = Math.round(caps.gpuLimitBytes / (1024 * 1024));
+    return `limit WebGPU ${curMB} MB — vyžaduje ≥ ${minGpuMB} MB`;
   }
   if (diskOk === false && caps.freeQuotaBytes !== null) {
     return `úložiště volno ${formatBytes(caps.freeQuotaBytes)}`;
@@ -242,8 +265,8 @@ function applyCloningCapabilitiesToUi(caps) {
   zonos.setCloningCapabilities(caps);
 
   const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
-  const embReason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps);
-  const refReason = formatLimitReason(caps.gpuAllowsReference, caps.diskAllowsReference, caps);
+  const embReason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 2048);
+  const refReason = formatLimitReason(caps.gpuAllowsReference, caps.diskAllowsReference, caps, 4096);
 
   const cloneOpt = $('#pf-speaker-mode')?.querySelector('option[value="clone"]');
   if (cloneOpt) {
@@ -284,10 +307,15 @@ async function refreshModelModalStats() {
   applyCloningCapabilitiesToUi(caps);
 
   if (gpu.supported) {
-    const freeGpuNote =
-      caps.gpuFreeBytes !== null ? `, po základním modelu zbývá cca ${formatBytes(caps.gpuFreeBytes)}` : '';
+    const bufMB = gpu.maxBufferMB || gpu.maxStorageBufferMB;
+    const gpuNote =
+      bufMB <= 1024
+        ? ' — stačí pro základní model a vestavěné hlasy, klonování vyžaduje ≥ 2048 MB'
+        : caps.gpuFreeBytes !== null
+          ? `, rezerva nad váhami základu cca ${formatBytes(caps.gpuFreeBytes)}`
+          : '';
     probeBox.className = 'info-banner ok';
-    probeBox.textContent = `WebGPU připraveno: ${gpu.description || gpu.vendor || 'GPU adaptér'} (max buffer ${gpu.maxBufferMB || gpu.maxStorageBufferMB} MB${freeGpuNote}).`;
+    probeBox.textContent = `WebGPU připraveno: ${gpu.description || gpu.vendor || 'GPU adaptér'} (max buffer ${bufMB} MB${gpuNote}).`;
   } else {
     probeBox.className = 'info-banner warn';
     probeBox.textContent = `${gpu.reason} Můžete případně přepnout níže na vzdálený server ZONOS3-Mini v lokální síti.`;
@@ -302,7 +330,7 @@ async function refreshModelModalStats() {
         ? ' · klonování: embedding i reference dostupné'
         : caps.allowEmbedding
           ? ' · klonování: jen Speaker embedding (~45 MB)'
-          : ` · klonování vypnuto (${formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps)} — jen vestavěné hlasy)`;
+          : ` · klonování vypnuto (${formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 2048)} — jen vestavěné hlasy)`;
 
   if (cache.hasCachedShards) {
     cacheBox.className = 'info-banner ok';
@@ -624,7 +652,7 @@ function loadProfileIntoForm(prof) {
 
   const refStatus = $('#pf-ref-status');
   if (!canClone) {
-    const reason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps);
+    const reason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 2048);
     refStatus.textContent = `Klonování je v tomto prohlížeči zakázáno (${reason}) — použije se vestavěný hlas.`;
   } else if (prof.reference_audio_base64) {
     refStatus.textContent = `Nahrán vzorek: ${prof.reference_audio_filename || 'reference.wav'}`;
@@ -856,6 +884,13 @@ async function init() {
           $('#player-synth-badge').hidden = !player.synthesizing;
           break;
         case 'chunk-cached':
+          if (ev.warnings?.length) {
+            const wKey = `${state.activeProfileId}:${ev.warnings.join('|')}`;
+            if (wKey !== lastShownWarningKey) {
+              lastShownWarningKey = wKey;
+              toast(ev.warnings[0], 'info');
+            }
+          }
           await refreshChapterCacheBadge();
           break;
         case 'chapter-ended':
@@ -1000,6 +1035,7 @@ async function init() {
 
   $('#select-profile-quick').addEventListener('change', async (e) => {
     const newId = e.target.value;
+    lastShownWarningKey = '';
     state.activeProfileId = newId;
     state.editingProfileId = newId;
     await setSetting('activeProfileId', newId);
@@ -1152,6 +1188,7 @@ async function init() {
     prof.reference_audio_base64 = b64;
     prof.reference_audio_filename = file.name;
     prof.speaker_mode = 'clone';
+    lastShownWarningKey = '';
     $('#pf-speaker-mode').value = 'clone';
     if (
       !state.cloningCaps.allowReference &&
@@ -1169,6 +1206,7 @@ async function init() {
     const base = getEditingProfile();
     const updated = collectProfileFromForm(base);
     await saveUserProfile(updated);
+    lastShownWarningKey = '';
     state.profiles = await loadProfilesWithPresets();
     state.activeProfileId = updated.id;
     state.editingProfileId = updated.id;
@@ -1270,13 +1308,20 @@ async function init() {
     btn.disabled = true;
     btn.textContent = 'Generuji ukázku…';
     try {
-      const { wavBuffer } = await zonos.synthesizeWav(normalized, draft, { bookLanguage: draft.language });
+      const { wavBuffer, warnings } = await zonos.synthesizeWav(normalized, draft, { bookLanguage: draft.language });
+      if (warnings?.length) {
+        toast(warnings[0], 'info');
+      }
       const { wavBuffer: normWav } = processChunkWav(wavBuffer, {
         normalizeLoudness: draft.normalize_chunk_loudness !== false,
         targetLufs: draft.target_lufs ?? -18.0,
         pauseAfterMs: 150,
       });
-      previewAudio.src = URL.createObjectURL(new Blob([normWav], { type: 'audio/wav' }));
+      if (samplePreviewBlobUrl) {
+        URL.revokeObjectURL(samplePreviewBlobUrl);
+      }
+      samplePreviewBlobUrl = URL.createObjectURL(new Blob([normWav], { type: 'audio/wav' }));
+      previewAudio.src = samplePreviewBlobUrl;
       previewAudio.hidden = false;
       await previewAudio.play();
     } catch (err) {

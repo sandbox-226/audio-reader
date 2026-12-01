@@ -25,9 +25,10 @@ export function isRawControl(controlId, controlsDoc = null) {
   return RAW_CONTROL_SETS.has(prefix);
 }
 
-const BASE_MODEL_EST_BYTES = 987 * 1024 * 1024;
-const MIN_EMBEDDING_FREE_BYTES = 60 * 1024 * 1024;
-const MIN_REFERENCE_FREE_BYTES = Math.round(2.75 * 1024 * 1024 * 1024); // ~2816 MiB (~2.95 GB)
+const BASE_MODEL_EST_BYTES = 900 * 1024 * 1024;
+const MIN_EMBEDDING_GPU_FREE_BYTES = 512 * 1024 * 1024; // needs >= 2048 MB WebGPU tier (KV-cache + MECT-B2 activations)
+const MIN_EMBEDDING_DISK_FREE_BYTES = 65 * 1024 * 1024; // spk shards on disk (~45 MB)
+const MIN_REFERENCE_FREE_BYTES = Math.round(2.75 * 1024 * 1024 * 1024); // needs 4096 MB WebGPU tier + ~2.75 GiB disk
 
 export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) {
   if (mode === 'remote') {
@@ -62,9 +63,13 @@ export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) 
     typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
 
   const gpuAllowsEmbedding =
-    gpuFreeBytes !== null ? gpuFreeBytes >= MIN_EMBEDDING_FREE_BYTES : true;
+    gpuLimitBytes !== null
+      ? gpuLimitBytes > 1024 * 1024 * 1024 && gpuFreeBytes >= MIN_EMBEDDING_GPU_FREE_BYTES
+      : !isMobileUa;
   const gpuAllowsReference =
-    gpuFreeBytes !== null ? gpuFreeBytes >= MIN_REFERENCE_FREE_BYTES : !isMobileUa;
+    gpuLimitBytes !== null
+      ? gpuLimitBytes > 2048 * 1024 * 1024 && gpuFreeBytes >= MIN_REFERENCE_FREE_BYTES
+      : !isMobileUa;
 
   // 2. Browser disk storage quota check (applies when shards still need to be cached on disk)
   const freeQuotaBytes =
@@ -77,7 +82,7 @@ export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) 
 
   const diskAllowsEmbedding =
     Boolean(cache?.hasSpkCached) ||
-    (effectiveFreeBytes !== null ? effectiveFreeBytes >= MIN_EMBEDDING_FREE_BYTES : true);
+    (effectiveFreeBytes !== null ? effectiveFreeBytes >= MIN_EMBEDDING_DISK_FREE_BYTES : true);
   const diskAllowsReference =
     Boolean(cache?.hasRefEncoderCached) ||
     (effectiveFreeBytes !== null ? effectiveFreeBytes >= MIN_REFERENCE_FREE_BYTES : !isMobileUa);

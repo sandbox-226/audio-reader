@@ -2,13 +2,14 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const SHELL_CACHE = 'epub-zonos-shell-v5';
+const SHELL_CACHE = 'epub-zonos-shell-v7';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
   './icons/icon.svg',
+  './icons/apple-touch-icon.png',
   './presets/profiles.json',
   './presets/dictionary.json',
   './js/app.js',
@@ -56,31 +57,35 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/v2/')) return;
 
-  if (request.mode === 'navigate') {
+  if (url.pathname.includes('/web-engine/')) {
     event.respondWith(
-      fetch(request)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(SHELL_CACHE).then((c) => c.put('./index.html', copy));
-          }
-          return res;
-        })
-        .catch(async () => (await caches.match('./index.html')) || (await caches.match('./')))
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const res = await fetch(request);
+        if (res.ok) cache.put(request, res.clone());
+        return res;
+      })
     );
     return;
   }
 
+  // Network-first for app shell (HTML, JS, CSS, presets) so iOS/PWA updates apply immediately
   event.respondWith(
-    caches.open(SHELL_CACHE).then(async (cache) => {
-      const cached = await cache.match(request);
-      const networkFetch = fetch(request)
-        .then((res) => {
-          if (res.ok) cache.put(request, res.clone());
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(request, { cache: 'no-cache' })
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          const key = request.mode === 'navigate' ? './index.html' : request;
+          caches.open(SHELL_CACHE).then((c) => c.put(key, copy));
+        }
+        return res;
+      })
+      .catch(async () => {
+        if (request.mode === 'navigate') {
+          return (await caches.match('./index.html')) || (await caches.match('./'));
+        }
+        return caches.match(request);
+      })
   );
 });

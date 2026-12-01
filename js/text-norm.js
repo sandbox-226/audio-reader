@@ -224,7 +224,7 @@ function normalizeCzechText(input) {
 
   // Day + Czech month name + optional year: "15. března 2026"
   text = text.replace(
-    /\b([1-9]|[12]\d|3[01])\.\s*(ledna|února|března|dubna|května|června|července|srpna|září|října|listopadu|prosince)(?:\s+([12]\d{3}))?\b/gi,
+    /\b([1-9]|[12]\d|3[01])\.\s*(ledna|února|března|dubna|května|června|července|srpna|září|října|listopadu|prosince)(?:\s+([12]\d{3}))?(?![\p{L}\p{N}])/giu,
     (_, dStr, month, yr) => {
       const dayWord = CS_ORDINAL_DAYS_GEN[Number(dStr)] || czechNumberToWords(Number(dStr));
       const yearPart = yr ? ` ${czechNumberToWords(Number(yr))}` : '';
@@ -250,7 +250,7 @@ function normalizeCzechText(input) {
   });
 
   // Currencies: Kč, €, $
-  text = text.replace(/\b(\d[\d\s\u00a0]*)\s*Kč\b/g, (_, rawNum) => {
+  text = text.replace(/\b(\d[\d\s\u00a0]*)\s*Kč(?![\p{L}\p{N}])/gu, (_, rawNum) => {
     const n = Number(rawNum.replace(/[\s\u00a0]/g, ''));
     if (!Number.isFinite(n) || n >= 1_000_000_000) return _;
     const unit = n === 1 ? 'koruna česká' : n >= 2 && n <= 4 ? 'koruny české' : 'korun českých';
@@ -265,12 +265,31 @@ function normalizeCzechText(input) {
     return `${czechNumberToWords(n)} ${unit}`;
   });
 
-  // Decimal numbers: 3,14
+  // Decimal numbers: 3,14 / 3,05 / 0,05 / 1,5
   text = text.replace(/\b(\d+),(\d+)\b/g, (_, intPart, fracPart) => {
     const a = Number(intPart);
     const b = Number(fracPart);
-    if (!Number.isFinite(a) || !Number.isFinite(b) || a >= 1_000_000) return _;
-    return `${czechNumberToWords(a)} celé ${czechNumberToWords(b)}`;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a >= 1_000_000 || fracPart.length > 9) return _;
+    const intWord =
+      a === 1
+        ? 'jedna celá'
+        : a === 2
+          ? 'dvě celé'
+          : a >= 3 && a <= 4
+            ? `${czechNumberToWords(a)} celé`
+            : `${czechNumberToWords(a)} celých`;
+    let fracWord;
+    if (/^0+$/.test(fracPart)) {
+      fracWord = Array(fracPart.length).fill('nula').join(' ');
+    } else if (fracPart.startsWith('0')) {
+      const leadingZeros = fracPart.match(/^0+/)[0].length;
+      const restNum = Number(fracPart.slice(leadingZeros));
+      const restWord = restNum === 1 ? 'jedna' : restNum === 2 ? 'dvě' : czechNumberToWords(restNum);
+      fracWord = `${Array(leadingZeros).fill('nula').join(' ')} ${restWord}`;
+    } else {
+      fracWord = b === 1 ? 'jedna' : b === 2 ? 'dvě' : czechNumberToWords(b);
+    }
+    return `${intWord} ${fracWord}`;
   });
 
   // Remaining standalone integers (up to 9 digits, including space-grouped like 12 500)
