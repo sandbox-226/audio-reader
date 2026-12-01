@@ -2,7 +2,7 @@
 // Uses ./web-engine/engine.js (with Cache Storage 'zonos3-web-models-v6') and translates
 // project VoiceProfile objects into /v2/generate calls.
 
-import { requestPersistentStorage } from './storage.js';
+import { inspectModelDiskCache, requestPersistentStorage } from './storage.js';
 import { resolveZonosLanguage } from './text-norm.js';
 
 export const DEFAULT_HF_WEB_MODELS_URL = 'https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/web/';
@@ -25,15 +25,50 @@ export function isRawControl(controlId, controlsDoc = null) {
   return RAW_CONTROL_SETS.has(prefix);
 }
 
+const BASE_MODEL_EST_BYTES = 1024 * 1024 * 1024;
+const MIN_EMBEDDING_FREE_BYTES = 65 * 1024 * 1024;
+const MIN_REFERENCE_FREE_BYTES = Math.round(2.9 * 1024 * 1024 * 1024);
+
+export function evaluateCloningCapabilities(cache, mode = 'webgpu') {
+  if (mode === 'remote') {
+    return {
+      allowEmbedding: true,
+      allowReference: true,
+      freeQuotaBytes: cache?.freeQuotaBytes ?? null,
+      effectiveFreeBytes: cache?.freeQuotaBytes ?? null,
+    };
+  }
+
+  const freeQuotaBytes =
+    typeof cache?.freeQuotaBytes === 'number' && Number.isFinite(cache.freeQuotaBytes)
+      ? cache.freeQuotaBytes
+      : null;
+  const pendingBaseBytes = cache?.hasCachedShards ? 0 : BASE_MODEL_EST_BYTES;
+  const effectiveFreeBytes =
+    freeQuotaBytes !== null ? Math.max(0, freeQuotaBytes - pendingBaseBytes) : null;
+
+  const isMobileUa =
+    typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+
+  const allowEmbedding =
+    Boolean(cache?.hasSpkCached) ||
+    (effectiveFreeBytes !== null ? effectiveFreeBytes >= MIN_EMBEDDING_FREE_BYTES : true);
+  const allowReference =
+    Boolean(cache?.hasRefEncoderCached) ||
+    (effectiveFreeBytes !== null ? effectiveFreeBytes >= MIN_REFERENCE_FREE_BYTES : !isMobileUa);
+
+  return {
+    allowEmbedding,
+    allowReference,
+    freeQuotaBytes,
+    effectiveFreeBytes,
+  };
+}
+
 export function computeProfileSignature(profile) {
-  const hasCloneAudio = profile.speaker_mode === 'clone' && Boolean(profile.reference_audio_base64);
-  const effectiveCondMode =
-    profile.conditioning_mode === 'reference' || hasCloneAudio
-      ? 'embedding'
-      : (profile.conditioning_mode || 'auto');
   const relevant = {
     speaker_mode: profile.speaker_mode,
-    conditioning_mode: effectiveCondMode,
+    conditioning_mode: profile.conditioning_mode || 'auto',
     speaker_id: profile.speaker_id || '',
     has_ref: Boolean(profile.reference_audio_base64),
     ref_name: profile.reference_audio_filename || '',
@@ -85,8 +120,25 @@ export class ZonosBrowserEngine {
     this._encoderProgressListeners = new Set();
     this._stateListeners = new Set();
 
+    this.cloningCapabilities = {
+      allowEmbedding: true,
+      allowReference: true,
+      freeQuotaBytes: null,
+      effectiveFreeBytes: null,
+    };
+
     // Serialize synthesis requests (WebGPU worker processes one generation at a time)
     this._queue = Promise.resolve();
+  }
+
+  setCloningCapabilities(caps) {
+    if (!caps) return;
+    this.cloningCapabilities = {
+      allowEmbedding: Boolean(caps.allowEmbedding),
+      allowReference: Boolean(caps.allowReference),
+      freeQuotaBytes: caps.freeQuotaBytes ?? null,
+      effectiveFreeBytes: caps.effectiveFreeBytes ?? null,
+    };
   }
 
   onProgress(cb) {
@@ -245,6 +297,9 @@ export class ZonosBrowserEngine {
       }
       if (ctrlRes.ok) this.controlsDoc = await ctrlRes.json();
 
+      const diskCache = await inspectModelDiskCache();
+      this.setCloningCapabilities(evaluateCloningCapabilities(diskCache, this.mode));
+
       this.ready = true;
       this.loading = false;
       this._emitState();
@@ -295,17 +350,31 @@ export class ZonosBrowserEngine {
       payload.condition_values = condValues;
     }
 
-    // Speaker resolution (with graceful fallback when a clone profile lacks uploaded audio in browser)
-    if (profile?.speaker_mode === 'clone' && profile?.reference_audio_base64) {
+    const caps = this.cloningCapabilities || { allowEmbedding: true, allowReference: true };
+    const canClone = caps.allowEmbedding || caps.allowReference;
+    const resolveFallbackSpeakerId = () => {
+      const candidate = profile?.speaker_id;
+      if (candidate && (!this.speakers.length || this.speakers.some((s) => s.id === candidate))) {
+        return candidate;
+      }
+      return this.speakers[0]?.id || candidate || null;
+    };
+
+    // Speaker resolution (with graceful fallback when a clone profile lacks uploaded audio or browser quota)
+    if (profile?.speaker_mode === 'clone' && profile?.reference_audio_base64 && canClone) {
       payload.speaker_audio_base64 = profile.reference_audio_base64;
       payload.speaker_audio_name = profile.reference_audio_filename || 'reference.wav';
     } else {
-      if (profile?.speaker_mode === 'clone' && !profile?.reference_audio_base64) {
+      if (profile?.speaker_mode === 'clone' && profile?.reference_audio_base64 && !canClone) {
+        warnings.push(
+          'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
+        );
+      } else if (profile?.speaker_mode === 'clone' && !profile?.reference_audio_base64) {
         warnings.push(
           'Profil je nastaven na klonování, ale v prohlížeči nemá nahraný vzorek WAV — použit záložní vestavěný hlas.'
         );
       }
-      const spkId = profile?.speaker_id || this.speakers[0]?.id;
+      const spkId = resolveFallbackSpeakerId();
       if (spkId) payload.speaker_embedding_id = spkId;
     }
 
@@ -320,16 +389,33 @@ export class ZonosBrowserEngine {
     const rawKeys = Object.keys(activeControls).filter((k) => isRawControl(k, this.controlsDoc));
     const condMode = profile?.conditioning_mode || 'auto';
 
-    // Reference-prefix mode is disabled in web-app because encodeReference downloads
-    // ~2.8 GB of WebGPU weights (encoder+teacher). Force lightweight 'embedding' ('spk', ~45 MB)
-    // whenever 'reference' was configured or custom clone audio is supplied.
-    if (condMode === 'embedding' || condMode === 'reference' || payload.speaker_audio_base64 || rawKeys.length) {
+    if (condMode === 'embedding') {
       payload.speaker_mode = 'embedding';
-      if (condMode === 'reference') {
+    } else if (condMode === 'reference') {
+      if (caps.allowReference) {
+        payload.speaker_mode = 'reference';
+        if (rawKeys.length) {
+          for (const rk of rawKeys) delete activeControls[rk];
+          warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+        }
+      } else {
+        payload.speaker_mode = 'embedding';
         warnings.push(
-          'Režim „Referenční prefix“ je ve web-app zakázán kvůli paměti (~2,8 GB) — použit Speaker embedding (192D).'
+          'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).'
         );
       }
+    } else if (rawKeys.length || (payload.speaker_audio_base64 && !caps.allowReference)) {
+      payload.speaker_mode = 'embedding';
+    }
+
+    if (payload.speaker_audio_base64 && payload.speaker_mode === 'embedding' && !caps.allowEmbedding) {
+      delete payload.speaker_audio_base64;
+      delete payload.speaker_audio_name;
+      const spkId = resolveFallbackSpeakerId();
+      if (spkId) payload.speaker_embedding_id = spkId;
+      warnings.push(
+        'Nedostatek volné paměti pro Speaker embedding (~45 MB) — použit záložní vestavěný hlas.'
+      );
     }
 
     if (Object.keys(activeControls).length) {

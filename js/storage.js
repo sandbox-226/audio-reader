@@ -254,11 +254,14 @@ export async function inspectModelDiskCache() {
   const info = {
     cacheApiAvailable: typeof caches !== 'undefined',
     hasCachedShards: false,
+    hasSpkCached: false,
+    hasRefEncoderCached: false,
     shardCount: 0,
     cachedBytes: 0,
     persisted: false,
     quotaBytes: null,
     usageBytes: null,
+    freeQuotaBytes: null,
   };
 
   if (navigator.storage?.persisted) {
@@ -273,6 +276,9 @@ export async function inspectModelDiskCache() {
       const est = await navigator.storage.estimate();
       info.quotaBytes = est.quota ?? null;
       info.usageBytes = est.usage ?? null;
+      if (typeof info.quotaBytes === 'number' && info.quotaBytes > 0) {
+        info.freeQuotaBytes = Math.max(0, info.quotaBytes - (info.usageBytes || 0));
+      }
     } catch {
       /* ignore */
     }
@@ -283,10 +289,16 @@ export async function inspectModelDiskCache() {
   try {
     const keys = await caches.keys();
     const modelCaches = keys.filter((k) => k.startsWith(ZONOS_MODEL_CACHE_PREFIX));
+    let hasEncoder = false;
+    let hasTeacher = false;
     for (const cname of modelCaches) {
       const cache = await caches.open(cname);
       const reqs = await cache.keys();
       for (const req of reqs) {
+        const u = req.url || '';
+        if (u.includes('/spk/')) info.hasSpkCached = true;
+        if (u.includes('/encoder/')) hasEncoder = true;
+        if (u.includes('/teacher/')) hasTeacher = true;
         const res = await cache.match(req);
         if (!res) continue;
         info.shardCount += 1;
@@ -299,6 +311,7 @@ export async function inspectModelDiskCache() {
         }
       }
     }
+    info.hasRefEncoderCached = hasEncoder && hasTeacher;
     info.hasCachedShards = info.shardCount > 0 && info.cachedBytes > 50 * 1024 * 1024;
   } catch (err) {
     console.warn('Chyba při kontrole diskové cache modelu:', err);

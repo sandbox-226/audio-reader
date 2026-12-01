@@ -24,7 +24,12 @@ import {
   updateBookProgress,
 } from './storage.js';
 import { buildChapterChunks, normalizeTextForTts, SUPPORTED_UI_LANGUAGES } from './text-norm.js';
-import { computeProfileSignature, DEFAULT_HF_WEB_MODELS_URL, ZonosBrowserEngine } from './zonos-engine.js';
+import {
+  computeProfileSignature,
+  DEFAULT_HF_WEB_MODELS_URL,
+  evaluateCloningCapabilities,
+  ZonosBrowserEngine,
+} from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -133,6 +138,12 @@ const state = {
   chapterIndex: 0,
   chunks: [],
   activeChunkIndex: 0,
+  cloningCaps: {
+    allowEmbedding: true,
+    allowReference: true,
+    freeQuotaBytes: null,
+    effectiveFreeBytes: null,
+  },
 };
 
 const zonos = new ZonosBrowserEngine();
@@ -210,11 +221,50 @@ function applyFontSize(px) {
 }
 
 // ------------------------------------------------------------------ Model & Disk Cache UI
+function applyCloningCapabilitiesToUi(caps) {
+  state.cloningCaps = caps;
+  zonos.setCloningCapabilities(caps);
+
+  const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
+  const freeLabel = caps.freeQuotaBytes !== null ? formatBytes(caps.freeQuotaBytes) : 'neznámá kvóta';
+
+  const cloneOpt = $('#pf-speaker-mode')?.querySelector('option[value="clone"]');
+  if (cloneOpt) {
+    cloneOpt.disabled = !canClone;
+    cloneOpt.textContent = canClone
+      ? 'Klonování z referenční nahrávky'
+      : `Klonování z referenční nahrávky (nedostatek místa: ${freeLabel})`;
+  }
+
+  const embOpt = $('#pf-cond-mode')?.querySelector('option[value="embedding"]');
+  if (embOpt) {
+    embOpt.disabled = !caps.allowEmbedding;
+    embOpt.textContent = caps.allowEmbedding
+      ? 'Speaker embedding (192D)'
+      : `Speaker embedding (192D — nedostatek místa: ${freeLabel})`;
+  }
+
+  const refOpt = $('#pf-cond-mode')?.querySelector('option[value="reference"]');
+  if (refOpt) {
+    refOpt.disabled = !caps.allowReference;
+    refOpt.textContent = caps.allowReference
+      ? 'Referenční prefix (~2,8 GB)'
+      : `Referenční prefix (nedostatek místa — potřeba ~2,9 GB, volno ${freeLabel})`;
+  }
+
+  const refUpload = $('#pf-ref-upload');
+  if (refUpload) {
+    refUpload.disabled = !canClone;
+  }
+}
+
 async function refreshModelModalStats() {
   const probeBox = $('#webgpu-probe-box');
   const cacheBox = $('#cache-status-box');
 
   const [gpu, cache] = await Promise.all([zonos.probeWebGpuSupport(), inspectModelDiskCache()]);
+  const caps = evaluateCloningCapabilities(cache, zonos.mode);
+  applyCloningCapabilitiesToUi(caps);
 
   if (gpu.supported) {
     probeBox.className = 'info-banner ok';
@@ -226,13 +276,21 @@ async function refreshModelModalStats() {
 
   const persistLabel = cache.persisted ? 'trvalé úložiště aktivní' : 'standardní kvóta prohlížeče';
   const quotaLabel = cache.quotaBytes ? ` · volná kvóta cca ${formatBytes(cache.quotaBytes - (cache.usageBytes || 0))}` : '';
+  const cloneLabel =
+    zonos.mode === 'remote'
+      ? ' · klonování: plné (vzdálený server)'
+      : caps.allowReference
+        ? ' · klonování: embedding i reference dostupné'
+        : caps.allowEmbedding
+          ? ' · klonování: jen Speaker embedding (~45 MB)'
+          : ' · klonování vypnuto (málo volné kvóty — jen vestavěné hlasy)';
 
   if (cache.hasCachedShards) {
     cacheBox.className = 'info-banner ok';
-    cacheBox.textContent = `Model je uložen v diskové cache prohlížeče (${formatBytes(cache.cachedBytes)}, ${cache.shardCount} souborů, ${persistLabel}${quotaLabel}). Při dalším spuštění se nestahuje ze sítě!`;
+    cacheBox.textContent = `Model je uložen v diskové cache prohlížeče (${formatBytes(cache.cachedBytes)}, ${cache.shardCount} souborů, ${persistLabel}${quotaLabel}${cloneLabel}). Při dalším spuštění se nestahuje ze sítě!`;
   } else {
     cacheBox.className = 'info-banner';
-    cacheBox.textContent = `Model zatím není v diskové cache prohlížeče (~1,0 GB při prvním stažení z Hugging Face, poté zůstane uložen na disku; ${persistLabel}${quotaLabel}).`;
+    cacheBox.textContent = `Model zatím není v diskové cache prohlížeče (~1,0 GB při prvním stažení z Hugging Face, poté zůstane uložen na disku; ${persistLabel}${quotaLabel}${cloneLabel}).`;
   }
 
   updateModelHeaderBadge(cache.hasCachedShards);
@@ -518,11 +576,21 @@ function renderControlSliders(controlsObj = {}) {
 
 function loadProfileIntoForm(prof) {
   if (!prof) return;
+  const caps = state.cloningCaps;
+  applyCloningCapabilitiesToUi(caps);
+  const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
+
   $('#pf-name').value = prof.name || '';
-  $('#pf-speaker-mode').value = prof.speaker_mode || 'builtin';
+  const speakerMode = prof.speaker_mode === 'clone' && !canClone ? 'builtin' : (prof.speaker_mode || 'builtin');
+  $('#pf-speaker-mode').value = speakerMode;
   populateSpeakerSelect(prof.speaker_id || '');
-  $('#pf-cond-mode').value =
-    prof.conditioning_mode === 'reference' ? 'embedding' : (prof.conditioning_mode || 'auto');
+  let condMode = prof.conditioning_mode || 'auto';
+  if (condMode === 'reference' && !caps.allowReference) {
+    condMode = caps.allowEmbedding ? 'embedding' : 'auto';
+  } else if (condMode === 'embedding' && !caps.allowEmbedding) {
+    condMode = 'auto';
+  }
+  $('#pf-cond-mode').value = condMode;
   $('#pf-language').value = prof.language || 'cs';
   $('#pf-temperature').value = Number(prof.temperature ?? 0.55);
   $('#pf-top-p').value = Number(prof.top_p ?? 0.72);
@@ -536,7 +604,10 @@ function loadProfileIntoForm(prof) {
     'Dne 15. března 2026 v 6:14 vyšlo slunce a kniha stála přesně 249 Kč. Toto je zkouška hlasového profilu ve WebGPU.';
 
   const refStatus = $('#pf-ref-status');
-  if (prof.reference_audio_base64) {
+  if (!canClone) {
+    const freeStr = caps.freeQuotaBytes !== null ? formatBytes(caps.freeQuotaBytes) : 'málo místa';
+    refStatus.textContent = `Klonování je v tomto prohlížeči zakázáno (volná kvóta jen ${freeStr}) — použije se vestavěný hlas.`;
+  } else if (prof.reference_audio_base64) {
     refStatus.textContent = `Nahrán vzorek: ${prof.reference_audio_filename || 'reference.wav'}`;
   } else if (prof.speaker_mode === 'clone') {
     refStatus.textContent = `Vzorek (${prof.reference_audio_filename || 'WAV'}) zatím není nahrán v prohlížeči — nahrajte soubor níže.`;
@@ -556,14 +627,25 @@ function collectProfileFromForm(baseProf) {
     else controls[key] = Number(val.toFixed(2));
   });
 
+  const caps = state.cloningCaps;
+  const canClone = Boolean(caps.allowEmbedding || caps.allowReference);
+  let speakerMode = $('#pf-speaker-mode').value || 'builtin';
+  if (speakerMode === 'clone' && !canClone) speakerMode = 'builtin';
+
+  let condMode = $('#pf-cond-mode').value || 'auto';
+  if (condMode === 'reference' && !caps.allowReference) {
+    condMode = caps.allowEmbedding ? 'embedding' : 'auto';
+  } else if (condMode === 'embedding' && !caps.allowEmbedding) {
+    condMode = 'auto';
+  }
+
   return {
     ...baseProf,
     id: baseProf?.id || `prof-${crypto.randomUUID().slice(0, 8)}`,
     name: $('#pf-name').value.trim() || 'Vlastní profil',
-    speaker_mode: $('#pf-speaker-mode').value,
+    speaker_mode: speakerMode,
     speaker_id: $('#pf-speaker-id').value || null,
-    conditioning_mode:
-      $('#pf-cond-mode').value === 'reference' ? 'embedding' : ($('#pf-cond-mode').value || 'auto'),
+    conditioning_mode: condMode,
     language: $('#pf-language').value || 'cs',
     temperature: Number($('#pf-temperature').value) || 0.55,
     top_p: Number($('#pf-top-p').value) || 0.72,
@@ -782,10 +864,10 @@ async function init() {
   player.keepScreenAwake = Boolean(savedWakeLock);
   $('#chk-wake-lock').checked = player.keepScreenAwake;
 
+  await refreshModelModalStats();
   renderProfileSelectors();
   loadProfileIntoForm(getEditingProfile());
   renderDictionaryList();
-  await refreshModelModalStats();
 
   // Listen to ZONOS3 WebGPU download/cache progress
   let startTime = 0;
@@ -998,6 +1080,7 @@ async function init() {
     $('#model-remote-panel').hidden = mode !== 'remote';
     zonos.configure({ mode });
     await setSetting('zonosMode', mode);
+    await refreshModelModalStats();
   });
 
   $('#btn-init-model').addEventListener('click', async () => {
@@ -1051,9 +1134,12 @@ async function init() {
     prof.reference_audio_filename = file.name;
     prof.speaker_mode = 'clone';
     $('#pf-speaker-mode').value = 'clone';
-    if (prof.conditioning_mode === 'reference' || $('#pf-cond-mode').value === 'reference') {
-      prof.conditioning_mode = 'embedding';
-      $('#pf-cond-mode').value = 'embedding';
+    if (
+      !state.cloningCaps.allowReference &&
+      (prof.conditioning_mode === 'reference' || $('#pf-cond-mode').value === 'reference')
+    ) {
+      prof.conditioning_mode = state.cloningCaps.allowEmbedding ? 'embedding' : 'auto';
+      $('#pf-cond-mode').value = prof.conditioning_mode;
     }
     $('#pf-ref-status').textContent = `Nahrán vzorek: ${file.name}`;
     toast(`Referenční nahrávka ${file.name} připojena (uložte profil).`, 'ok');
