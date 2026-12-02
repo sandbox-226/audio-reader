@@ -680,19 +680,77 @@ body {
   font-weight: 650;
   font-size: 0.9rem;
 }
+.steering-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+}
 .controls-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 0.65rem 1rem;
-  margin-top: 0.75rem;
+  margin-top: 0.55rem;
+}
+.steering-group-title {
+  grid-column: 1 / -1;
+  margin-top: 0.45rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--border);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+.steering-group-title:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.steering-group-desc {
+  grid-column: 1 / -1;
+  margin: -0.4rem 0 0.15rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.ctrl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.ctrl-field.is-disabled {
+  opacity: 0.5;
 }
 .ctrl-field label {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
   font-size: 0.8rem;
+  font-weight: 600;
+}
+.ctrl-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem;
+  padding: 0.04rem 0.35rem;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.ctrl-val.is-nonzero {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .ctrl-field input[type="range"] {
   width: 100%;
+  accent-color: var(--accent);
+}
+.ctrl-subhint {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.3;
+}
+.ctrl-subhint code {
+  font-size: 0.68rem;
+  opacity: 0.8;
 }
 
 .sample-box {

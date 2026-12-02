@@ -43,7 +43,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.6';
+const APP_VERSION = 'v0.1.7';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -61,39 +61,133 @@ const SHELL_RELOAD_ASSETS = [
   './js/ios-player.js',
 ];
 
-const CURATED_STEERING_CONTROLS = [
-  { id: 'pitch.pitch', label: 'Výška hlasu (pitch)', min: -2.5, max: 2.5, step: 0.05 },
-  { id: 'pitch.pitch_range', label: 'Rozsah intonace (range)', min: -2.0, max: 2.0, step: 0.05 },
-  { id: 'identity.age', label: 'Věk hlasu (mladší ↔ starší)', min: -2.5, max: 2.5, step: 0.05 },
-  { id: 'identity.gender', label: 'Pohlaví (mužský ↔ ženský)', min: -2.5, max: 2.5, step: 0.05 },
-  { id: 'texture.deep', label: 'Hloubka (texture.deep)', min: 0, max: 4.0, step: 0.05 },
-  { id: 'texture.husky', label: 'Zastřený / sexy (husky)', min: 0, max: 4.0, step: 0.05 },
-  { id: 'texture.soft', label: 'Jemnost (texture.soft)', min: 0, max: 4.0, step: 0.05 },
-  { id: 'texture.authoritative', label: 'Autorita / charisma', min: 0, max: 4.0, step: 0.05 },
-  { id: 'room.clean', label: 'Studiová čistota (room)', min: -2.0, max: 4.0, step: 0.05 },
-  { id: 'expressive.expressive', label: 'Herecký výraz (expressive)', min: -4.0, max: 6.0, step: 0.05 },
-  { id: 'delivery.tempo', label: 'Tempo čtení (delivery.tempo)', min: -2.0, max: 2.0, step: 0.05 },
-  { id: 'delivery.conversational', label: 'Čtený ↔ hovorový projev', min: -3.0, max: 3.0, step: 0.05 },
-  { id: 'disfluency.disfluent', label: 'Plynulost (− = bez záseků)', min: -4.0, max: 4.0, step: 0.05 },
-  { id: 'mood.clarity', label: 'Zřetelnost (mood.clarity)', min: -2.0, max: 2.0, step: 0.05 },
-  { id: 'mood.articulation', label: 'Artikulace (mood.articulation)', min: -2.0, max: 2.0, step: 0.05 },
-  { id: 'emotions.cute', label: 'Anime / roztomilost (cute)', min: 0, max: 3.0, step: 0.05 },
+const STEERING_CONTROL_GROUPS = [
+  {
+    id: 'voice',
+    titleKey: 'profiles.steeringGroupVoiceTitle',
+    descKey: 'profiles.steeringGroupVoiceDesc',
+    controls: [
+      { id: 'pitch.pitch', space: 'raw', min: -3.0, max: 3.0, step: 0.05 },
+      { id: 'pitch.pitch_range', space: 'raw', min: -3.0, max: 3.0, step: 0.05 },
+      { id: 'identity.age', space: 'raw', min: -3.0, max: 3.0, step: 0.05 },
+      { id: 'identity.gender', space: 'raw', min: -3.0, max: 3.0, step: 0.05 },
+      { id: 'texture.deep', space: 'raw', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'texture.husky', space: 'raw', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'texture.soft', space: 'raw', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'texture.authoritative', space: 'raw', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'texture.shrill', space: 'raw', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'texture.raspy', space: 'raw', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'room.clean', space: 'raw', min: -4.0, max: 6.0, step: 0.05 },
+    ],
+  },
+  {
+    id: 'delivery',
+    titleKey: 'profiles.steeringGroupDeliveryTitle',
+    descKey: 'profiles.steeringGroupDeliveryDesc',
+    controls: [
+      { id: 'expressive.expressive', space: 'attnres_source', min: -16.0, max: 16.0, step: 0.05 },
+      { id: 'delivery.tempo', space: 'attnres_source', min: -3.0, max: 3.0, step: 0.05 },
+      { id: 'delivery.conversational', space: 'attnres_source', min: -5.0, max: 5.0, step: 0.05 },
+      { id: 'disfluency.disfluent', space: 'attnres_source', min: -8.0, max: 20.0, step: 0.05 },
+      { id: 'mood.clarity', space: 'attnres_source', min: -2.0, max: 2.0, step: 0.05 },
+      { id: 'mood.articulation', space: 'attnres_source', min: -2.0, max: 2.0, step: 0.05 },
+      { id: 'delivery.loud', space: 'attnres_source', min: -3.0, max: 4.0, step: 0.05 },
+      { id: 'delivery.whisper', space: 'attnres_source', min: -3.0, max: 4.0, step: 0.05 },
+      { id: 'delivery.pitch', space: 'attnres_source', min: -2.0, max: 2.0, step: 0.05 },
+      { id: 'emphasis_nv_nodur.emphasis', space: 'attnres_source', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'mood.valence', space: 'attnres_source', min: -6.0, max: 6.0, step: 0.05 },
+      { id: 'mood.arousal', space: 'attnres_source', min: -6.0, max: 6.0, step: 0.05 },
+      { id: 'mood.dominance', space: 'attnres_source', min: -2.0, max: 2.0, step: 0.05 },
+      { id: 'mood.tempo', space: 'attnres_source', min: -2.0, max: 2.0, step: 0.05 },
+      { id: 'mood.loudness', space: 'attnres_source', min: -2.0, max: 2.0, step: 0.05 },
+    ],
+  },
+  {
+    id: 'emotions',
+    titleKey: 'profiles.steeringGroupEmotionsTitle',
+    descKey: 'profiles.steeringGroupEmotionsDesc',
+    controls: [
+      { id: 'emotions.cute', space: 'attnres_source', min: 0.0, max: 3.0, step: 0.05 },
+    ],
+  },
 ];
 
+const CURATED_STEERING_CONTROLS = STEERING_CONTROL_GROUPS.flatMap((g) => g.controls);
+
 const BUILTIN_FALLBACK_SPEAKERS = [
-  { id: 'default_43a38d87b562b77a', label: 'BritishFemale (sametový alt)' },
-  { id: 'default_3765f0d1140c05c0', label: 'Rupert en British M 1 (hluboký baryton)' },
-  { id: 'default_c5e098c322aae901', label: 'Sakura en anime F 1 (anime dívčí)' },
+  { id: 'default_43a38d87b562b77a', label: 'BritishFemale' },
+  { id: 'default_3765f0d1140c05c0', label: 'Rupert en British M 1' },
+  { id: 'default_c5e098c322aae901', label: 'Sakura en anime F 1' },
+  { id: 'default_de4d191ca7574982', label: 'Savannah en American F 1' },
+  { id: 'default_b78b28baf5c31a1d', label: 'Imogen en British F 1' },
   { id: 'default_853b30a7338f306e', label: 'AmericanFemale' },
   { id: 'default_7fe076568a17f68e', label: 'AmericanMale' },
-  { id: 'default_b78b28baf5c31a1d', label: 'Imogen en British F 1' },
-  { id: 'default_3c00e421e684f949', label: 'Thaddeus en announcer M 1' },
+  { id: 'default_3c00e421e684f949', label: 'Thaddeus en announcervoice M 1' },
+  { id: 'default_34370fd91e3484ef', label: 'Wyatt en American M 1' },
+  { id: 'default_2c5123a959875341', label: 'Cillian en Irish M 1' },
+  { id: 'default_c95cf57259ed7313', label: 'Jett en energetic M 1' },
+  { id: 'default_40a3ba1017bfb68a', label: 'Morgana en witch F 1' },
+  { id: 'default_940eaff39a929da0', label: 'Willow en asrm F 1' },
+  { id: 'default_517319c805b927e9', label: 'Gaspard fr M 1' },
   { id: 'default_09d206a5b067ae71', label: 'Liesel de F 1' },
   { id: 'default_ec650ef042ed1f14', label: 'Wolfgang de M 1' },
   { id: 'default_792987ff6236e50d', label: 'Ginevra it F 1' },
   { id: 'default_ccb71e6596453e72', label: 'Lorenzo it M 1' },
-  { id: 'default_517319c805b927e9', label: 'Gaspard fr M 1' },
+  { id: 'default_87250baa043e5bba', label: 'Rodrigo es M 1' },
+  { id: 'default_43e790fc116fd62a', label: 'Ximena es F 1' },
+  { id: 'default_e11f53895cad62fa', label: 'Leonor pt F 1' },
+  { id: 'default_4562e98e005b69cc', label: 'Thiago pt M 1' },
+  { id: 'default_f76cf78a50cf8496', label: 'Ananya hi F 1' },
+  { id: 'default_849a62ace1f85759', label: 'Arjun hi M 1' },
+  { id: 'default_aa6e36b246dc01f9', label: 'Minjun ko M 1' },
+  { id: 'default_b7a257a5b1478493', label: 'Seoyeon ko F 1' },
+  { id: 'default_d8a9b688b64e638d', label: 'Haoran zh energetic M 1' },
+  { id: 'default_eaee7325255d4783', label: 'Meilin zh energetic F 1' },
+  { id: 'default_26fb443b7759bce0', label: 'Chaitanya te M 1' },
+  { id: 'default_c3bb44b62cf13a5c', label: 'Sravya te F 1' },
 ];
+
+const SPEAKER_HINTS_CS = {
+  AmericanFemale: 'Americká angličtina · ženský',
+  AmericanMale: 'Americká angličtina · mužský',
+  BritishFemale: 'Britská angličtina · sametový ženský alt',
+  'Cillian en Irish M 1': 'Irská angličtina · mužský',
+  'Imogen en British F 1': 'Britská angličtina · ženský',
+  'Jett en energetic M 1': 'Angličtina · energický mužský',
+  'Morgana en witch F 1': 'Angličtina · temnější pohádkový ženský',
+  'Rupert en British M 1': 'Britská angličtina · hluboký herecký baryton',
+  'Sakura en anime F 1': 'Angličtina · dívčí anime hlas',
+  'Savannah en American F 1': 'Americká angličtina · svěží ženský',
+  'Thaddeus en announcervoice M 1': 'Angličtina · hluboký moderátorský mužský',
+  'Willow en asrm F 1': 'Angličtina · tichý ASMR ženský',
+  'Wyatt en American M 1': 'Americká angličtina · velmi hluboký mužský',
+  'Gaspard fr M 1': 'Francouzština · hlubší mužský',
+  'Liesel de F 1': 'Němčina · čistý ženský',
+  'Wolfgang de M 1': 'Němčina · vyvážený mužský',
+  'Ananya hi F 1': 'Hindština · ženský',
+  'Arjun hi M 1': 'Hindština · mužský',
+  'Ginevra it F 1': 'Italština · výrazný ženský',
+  'Lorenzo it M 1': 'Italština · mužský',
+  'Minjun ko M 1': 'Korejština · mužský',
+  'Seoyeon ko F 1': 'Korejština · mladý ženský',
+  'Haoran zh energetic M 1': 'Čínština · energický mužský',
+  'Meilin zh energetic F 1': 'Čínština · energický ženský',
+  'Leonor pt F 1': 'Portugalština · ženský',
+  'Thiago pt M 1': 'Portugalština · mužský',
+  'Rodrigo es M 1': 'Španělština · mužský',
+  'Ximena es F 1': 'Španělština · nižší ženský',
+  'Chaitanya te M 1': 'Telugština · mužský',
+  'Sravya te F 1': 'Telugština · ženský',
+};
+
+function formatSpeakerOptionLabel(sp) {
+  const raw = sp.label || sp.id;
+  if (getUiLocale() === 'cs') {
+    const hint = SPEAKER_HINTS_CS[raw];
+    return hint ? `${raw} — ${hint}` : raw;
+  }
+  return raw;
+}
 
 const DEMO_BOOK = {
   id: 'demo-stanice-liberty',
@@ -886,7 +980,7 @@ function populateSpeakerSelect(selectedId = '') {
   for (const sp of speakers) {
     const opt = document.createElement('option');
     opt.value = sp.id;
-    opt.textContent = sp.label || sp.id;
+    opt.textContent = formatSpeakerOptionLabel(sp);
     sel.appendChild(opt);
   }
   if (selectedId && Array.from(sel.options).some((o) => o.value === selectedId)) {
@@ -923,26 +1017,77 @@ function renderProfileSelectors() {
   }
 }
 
+function syncConditioningControlsState() {
+  const condMode = $('#pf-cond-mode')?.value || 'auto';
+  const disableRaw = condMode === 'reference';
+  document.querySelectorAll('#pf-controls-grid input[data-ctrl-space="raw"]').forEach((input) => {
+    input.disabled = disableRaw;
+    input.closest('.ctrl-field')?.classList.toggle('is-disabled', disableRaw);
+  });
+}
+
 function renderControlSliders(controlsObj = {}) {
   const grid = $('#pf-controls-grid');
   grid.innerHTML = '';
-  for (const item of CURATED_STEERING_CONTROLS) {
-    const val = Number(controlsObj[item.id] ?? 0);
-    const wrap = document.createElement('div');
-    wrap.className = 'ctrl-field';
-    const labelText = t(`ctrl.${item.id}`) || item.label;
-    wrap.innerHTML = `
-      <label><span class="ctrl-label"></span><strong class="ctrl-val">${val.toFixed(2)}</strong></label>
-      <input type="range" min="${item.min}" max="${item.max}" step="${item.step}" value="${val}" data-ctrl-id="${item.id}">
-    `;
-    wrap.querySelector('.ctrl-label').textContent = labelText;
-    const input = wrap.querySelector('input');
-    const pill = wrap.querySelector('.ctrl-val');
-    input.addEventListener('input', () => {
-      pill.textContent = Number(input.value).toFixed(2);
-    });
-    grid.appendChild(wrap);
+
+  for (const group of STEERING_CONTROL_GROUPS) {
+    const groupTitle = document.createElement('div');
+    groupTitle.className = 'steering-group-title';
+    groupTitle.textContent = t(group.titleKey);
+    const groupDesc = document.createElement('p');
+    groupDesc.className = 'steering-group-desc';
+    groupDesc.textContent = t(group.descKey);
+    grid.append(groupTitle, groupDesc);
+
+    for (const item of group.controls) {
+      const val = Number(controlsObj[item.id] ?? 0);
+      const minVal = Math.min(item.min, val);
+      const maxVal = Math.max(item.max, val);
+      const wrap = document.createElement('div');
+      wrap.className = 'ctrl-field';
+
+      const label = document.createElement('label');
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'ctrl-label';
+      labelSpan.textContent = t(`ctrl.${item.id}`);
+
+      const pill = document.createElement('strong');
+      pill.className = `ctrl-val${Math.abs(val) > 1e-6 ? ' is-nonzero' : ''}`;
+      pill.textContent = val.toFixed(2);
+      label.append(labelSpan, pill);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(minVal);
+      input.max = String(maxVal);
+      input.step = String(item.step);
+      input.value = String(val);
+      input.dataset.ctrlId = item.id;
+      input.dataset.ctrlSpace = item.space;
+      input.addEventListener('input', () => {
+        const cur = Number(input.value);
+        pill.textContent = cur.toFixed(2);
+        pill.classList.toggle('is-nonzero', Math.abs(cur) > 1e-6);
+      });
+
+      const subhint = document.createElement('div');
+      subhint.className = 'ctrl-subhint';
+      const hint = t(`ctrlHint.${item.id}`);
+      if (hint && hint !== `ctrlHint.${item.id}`) {
+        const hintSpan = document.createElement('span');
+        hintSpan.textContent = `${hint} · `;
+        subhint.appendChild(hintSpan);
+      }
+      const codeEl = document.createElement('code');
+      codeEl.textContent = item.id;
+      subhint.appendChild(codeEl);
+
+      wrap.append(label, input, subhint);
+      grid.appendChild(wrap);
+    }
   }
+
+  syncConditioningControlsState();
 }
 
 function loadProfileIntoForm(prof) {
@@ -1771,6 +1916,9 @@ async function init() {
     loadProfileIntoForm(prof);
     toast(t('profiles.precomputedCleared'));
   });
+
+  $('#pf-cond-mode').addEventListener('change', syncConditioningControlsState);
+  $('#btn-reset-controls').addEventListener('click', () => renderControlSliders({}));
 
   $('#btn-save-profile').addEventListener('click', async () => {
     const base = getEditingProfile();

@@ -28,7 +28,7 @@
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol" data-i18n="topbar.toc" data-i18n-title="topbar.tocTitle">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
-      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.6</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.7</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm" data-i18n="topbar.openEpub">📂 Otevřít EPUB</button>
@@ -235,7 +235,7 @@
           <label for="pf-speaker-mode" data-i18n="profiles.speakerModeLabel">Zdroj hlasu</label>
           <select id="pf-speaker-mode">
             <option value="builtin" data-i18n="profiles.speakerModeBuiltin">Vestavěný hlas ZONOS3</option>
-            <option value="clone" data-i18n="profiles.speakerModeClone">Klonování z referenční nahrávky</option>
+            <option value="clone" data-i18n="profiles.speakerModeClone">Klonování hlasu z nahrávky</option>
           </select>
         </div>
         <div class="field-row">
@@ -248,7 +248,7 @@
         <div class="field-row">
           <label for="pf-cond-mode" data-i18n="profiles.condModeLabel">Režim přenosu hlasu</label>
           <select id="pf-cond-mode">
-            <option value="auto" data-i18n="profiles.condModeAuto">Automaticky (embedding při úpravě barvy)</option>
+            <option value="auto" data-i18n="profiles.condModeAuto">Automaticky (přepne na embedding při úpravě barvy/výšky hlasu)</option>
             <option value="embedding" data-i18n="profiles.condModeEmb">Speaker embedding (192D)</option>
             <option value="reference" data-i18n="profiles.condModeRef">Referenční prefix (~2,8 GB)</option>
           </select>
@@ -271,11 +271,11 @@
 
       <div class="dialog-grid-4">
         <div class="field-row">
-          <label for="pf-temperature" data-i18n="profiles.temperatureLabel">Temperature</label>
+          <label for="pf-temperature" data-i18n="profiles.temperatureLabel">Teplota</label>
           <input type="number" id="pf-temperature" step="0.05" min="0" max="1.5" value="0.55">
         </div>
         <div class="field-row">
-          <label for="pf-top-p" data-i18n="profiles.topPLabel">Top-P</label>
+          <label for="pf-top-p" data-i18n="profiles.topPLabel">Top-p</label>
           <input type="number" id="pf-top-p" step="0.02" min="0.1" max="1.0" value="0.72">
         </div>
         <div class="field-row">
@@ -302,7 +302,10 @@
       </div>
 
       <details class="steering-details" open>
-        <summary data-i18n="profiles.steeringSummary">Posuvníky barvy hlasu a hereckého přednesu (`controls`)</summary>
+        <summary data-i18n="profiles.steeringSummary">Emoce a styl projevu (barva hlasu a herecký přednes)</summary>
+        <div class="steering-toolbar">
+          <button type="button" id="btn-reset-controls" class="btn ghost btn-xs" data-i18n="profiles.resetControlsBtn">Vynulovat směry</button>
+        </div>
         <div id="pf-controls-grid" class="controls-grid"></div>
       </details>
 
