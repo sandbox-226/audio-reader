@@ -43,7 +43,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.7';
+const APP_VERSION = 'v0.1.19';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -64,6 +64,10 @@ const SHELL_RELOAD_ASSETS = [
 const STEERING_CONTROL_GROUPS = [
   {
     id: 'voice',
+    detailsId: 'pf-steering-voice',
+    gridId: 'pf-controls-voice',
+    countId: 'pf-steering-voice-count',
+    defaultOpen: true,
     titleKey: 'profiles.steeringGroupVoiceTitle',
     descKey: 'profiles.steeringGroupVoiceDesc',
     controls: [
@@ -82,6 +86,10 @@ const STEERING_CONTROL_GROUPS = [
   },
   {
     id: 'delivery',
+    detailsId: 'pf-steering-delivery',
+    gridId: 'pf-controls-delivery',
+    countId: 'pf-steering-delivery-count',
+    defaultOpen: true,
     titleKey: 'profiles.steeringGroupDeliveryTitle',
     descKey: 'profiles.steeringGroupDeliveryDesc',
     controls: [
@@ -104,10 +112,23 @@ const STEERING_CONTROL_GROUPS = [
   },
   {
     id: 'emotions',
+    detailsId: 'pf-steering-emotions',
+    gridId: 'pf-controls-emotions',
+    countId: 'pf-steering-emotions-count',
+    defaultOpen: false,
     titleKey: 'profiles.steeringGroupEmotionsTitle',
     descKey: 'profiles.steeringGroupEmotionsDesc',
     controls: [
       { id: 'emotions.cute', space: 'attnres_source', min: 0.0, max: 3.0, step: 0.05 },
+      { id: 'emotions.serene', space: 'attnres_source', min: 0.0, max: 8.0, step: 0.05 },
+      { id: 'emotions.happy', space: 'attnres_source', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'emotions.sad', space: 'attnres_source', min: 0.0, max: 8.0, step: 0.05 },
+      { id: 'emotions.angry', space: 'attnres_source', min: 0.0, max: 6.0, step: 0.05 },
+      { id: 'emotions.surprised', space: 'attnres_source', min: 0.0, max: 3.0, step: 0.05 },
+      { id: 'emotions.fearful', space: 'attnres_source', min: 0.0, max: 3.0, step: 0.05 },
+      { id: 'emotions.scared', space: 'attnres_source', min: 0.0, max: 14.0, step: 0.05 },
+      { id: 'emotions.disgusted', space: 'attnres_source', min: 0.0, max: 3.0, step: 0.05 },
+      { id: 'emotions.confused', space: 'attnres_source', min: 0.0, max: 4.0, step: 0.05 },
     ],
   },
 ];
@@ -1026,18 +1047,25 @@ function syncConditioningControlsState() {
   });
 }
 
-function renderControlSliders(controlsObj = {}) {
-  const grid = $('#pf-controls-grid');
-  grid.innerHTML = '';
+function updateGroupActiveBadge(group) {
+  const gridEl = document.getElementById(group.gridId);
+  const badgeEl = document.getElementById(group.countId);
+  if (!gridEl || !badgeEl) return 0;
+  let activeCount = 0;
+  gridEl.querySelectorAll('input[data-ctrl-id]').forEach((inp) => {
+    if (Math.abs(Number(inp.value)) > 1e-6) activeCount += 1;
+  });
+  badgeEl.hidden = activeCount === 0;
+  badgeEl.textContent = activeCount > 0 ? t('profiles.steeringActiveCount', { count: activeCount }) : '';
+  return activeCount;
+}
 
+function renderControlSliders(controlsObj = {}) {
   for (const group of STEERING_CONTROL_GROUPS) {
-    const groupTitle = document.createElement('div');
-    groupTitle.className = 'steering-group-title';
-    groupTitle.textContent = t(group.titleKey);
-    const groupDesc = document.createElement('p');
-    groupDesc.className = 'steering-group-desc';
-    groupDesc.textContent = t(group.descKey);
-    grid.append(groupTitle, groupDesc);
+    const grid = document.getElementById(group.gridId);
+    const details = document.getElementById(group.detailsId);
+    if (!grid) continue;
+    grid.innerHTML = '';
 
     for (const item of group.controls) {
       const val = Number(controlsObj[item.id] ?? 0);
@@ -1068,6 +1096,7 @@ function renderControlSliders(controlsObj = {}) {
         const cur = Number(input.value);
         pill.textContent = cur.toFixed(2);
         pill.classList.toggle('is-nonzero', Math.abs(cur) > 1e-6);
+        updateGroupActiveBadge(group);
       });
 
       const subhint = document.createElement('div');
@@ -1085,9 +1114,37 @@ function renderControlSliders(controlsObj = {}) {
       wrap.append(label, input, subhint);
       grid.appendChild(wrap);
     }
+
+    const activeCount = updateGroupActiveBadge(group);
+    if (details && !group.defaultOpen) {
+      details.open = activeCount > 0;
+    }
   }
 
   syncConditioningControlsState();
+}
+
+function readNumberInput(selector, fallback, { min = null, max = null, integer = false } = {}) {
+  const el = $(selector);
+  const raw = String(el?.value ?? '').trim();
+  if (raw === '') return fallback;
+  let num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  if (integer) num = Math.round(num);
+  if (min !== null) num = Math.max(min, num);
+  if (max !== null) num = Math.min(max, num);
+  return num;
+}
+
+function syncLaciGuardUI() {
+  const laciOn = Boolean($('#pf-laci')?.checked);
+  const cfgInput = $('#pf-speaker-cfg');
+  if (cfgInput) {
+    cfgInput.disabled = laciOn;
+    if (laciOn) cfgInput.value = '1.0';
+  }
+  const hint = $('#pf-speaker-cfg-laci-hint');
+  if (hint) hint.hidden = !laciOn;
 }
 
 function loadProfileIntoForm(prof) {
@@ -1114,13 +1171,21 @@ function loadProfileIntoForm(prof) {
   }
   $('#pf-cond-mode').value = condMode;
   $('#pf-language').value = prof.language || 'cs';
-  $('#pf-temperature').value = Number(prof.temperature ?? 0.55);
-  $('#pf-top-p').value = Number(prof.top_p ?? 0.72);
+  $('#pf-temperature').value = Number(prof.temperature ?? 0.75);
+  $('#pf-top-p').value = Number(prof.top_p ?? 0.69);
+  $('#pf-topk').value = Number(prof.topk ?? 80);
+  $('#pf-rep-penalty').value = Number(prof.repetition_penalty ?? 2.4);
+  $('#pf-speaker-cfg').value = Number(prof.speaker_cfg_scale ?? 1.0);
   $('#pf-laci').checked = Boolean(prof.laci);
   $('#pf-min-words').value = Number(prof.min_chunk_words ?? 48);
   $('#pf-max-chars').value = Number(prof.max_chunk_chars ?? 680);
+  $('#pf-pause-sentence').value = Number(prof.sentence_pause_ms ?? 250);
+  $('#pf-pause-paragraph').value = Number(prof.paragraph_pause_ms ?? 650);
+  $('#pf-pause-chapter').value = Number(prof.chapter_pause_ms ?? 1400);
   $('#pf-target-lufs').value = Number(prof.target_lufs ?? -18.0);
   $('#pf-norm-lufs').checked = prof.normalize_chunk_loudness !== false;
+  $('#pf-use-textnorm').checked = prof.use_textnorm !== false;
+  $('#pf-use-custom-dict').checked = prof.use_custom_dict !== false;
   $('#pf-test-text').value = prof.test_text || t('profiles.defaultTestText');
 
   const refStatus = $('#pf-ref-status');
@@ -1154,6 +1219,7 @@ function loadProfileIntoForm(prof) {
   }
 
   renderControlSliders(prof.controls || {});
+  syncLaciGuardUI();
 }
 
 function collectProfileFromForm(baseProf) {
@@ -1182,6 +1248,8 @@ function collectProfileFromForm(baseProf) {
     condMode = 'auto';
   }
 
+  const laci = $('#pf-laci').checked;
+
   return {
     ...baseProf,
     id: baseProf?.id || `prof-${crypto.randomUUID().slice(0, 8)}`,
@@ -1190,13 +1258,23 @@ function collectProfileFromForm(baseProf) {
     speaker_id: $('#pf-speaker-id').value || null,
     conditioning_mode: condMode,
     language: $('#pf-language').value || 'cs',
-    temperature: Number($('#pf-temperature').value) || 0.55,
-    top_p: Number($('#pf-top-p').value) || 0.72,
-    laci: $('#pf-laci').checked,
-    min_chunk_words: Number($('#pf-min-words').value) || 48,
-    max_chunk_chars: Number($('#pf-max-chars').value) || 680,
-    target_lufs: Number($('#pf-target-lufs').value) || -18.0,
+    temperature: readNumberInput('#pf-temperature', 0.75, { min: 0, max: 2 }),
+    top_p: readNumberInput('#pf-top-p', 0.69, { min: 0, max: 1 }),
+    topk: readNumberInput('#pf-topk', 80, { min: 0, max: 500, integer: true }),
+    repetition_penalty: readNumberInput('#pf-rep-penalty', 2.4, { min: 1.0, max: 5.0 }),
+    speaker_cfg_scale: laci
+      ? 1.0
+      : readNumberInput('#pf-speaker-cfg', 1.0, { min: 0.0, max: 5.0 }),
+    laci,
+    min_chunk_words: readNumberInput('#pf-min-words', 48, { min: 0, max: 200, integer: true }),
+    max_chunk_chars: readNumberInput('#pf-max-chars', 680, { min: 80, max: 1800, integer: true }),
+    sentence_pause_ms: readNumberInput('#pf-pause-sentence', 250, { min: 0, max: 3000, integer: true }),
+    paragraph_pause_ms: readNumberInput('#pf-pause-paragraph', 650, { min: 0, max: 5000, integer: true }),
+    chapter_pause_ms: readNumberInput('#pf-pause-chapter', 1400, { min: 0, max: 8000, integer: true }),
+    target_lufs: readNumberInput('#pf-target-lufs', -18.0, { min: -28, max: -12 }),
     normalize_chunk_loudness: $('#pf-norm-lufs').checked,
+    use_textnorm: $('#pf-use-textnorm').checked,
+    use_custom_dict: $('#pf-use-custom-dict').checked,
     test_text: $('#pf-test-text').value,
     controls,
   };
@@ -1918,6 +1996,7 @@ async function init() {
   });
 
   $('#pf-cond-mode').addEventListener('change', syncConditioningControlsState);
+  $('#pf-laci').addEventListener('change', syncLaciGuardUI);
   $('#btn-reset-controls').addEventListener('click', () => renderControlSliders({}));
 
   $('#btn-save-profile').addEventListener('click', async () => {
@@ -1934,6 +2013,72 @@ async function init() {
     toast(t('profiles.savedToast', { name: updated.name }), 'ok');
   });
 
+  const DEFAULT_PROFILE_PARAMS = {
+    conditioning_mode: 'auto',
+    use_textnorm: true,
+    use_custom_dict: true,
+    speaking_rate: null,
+    loudness: null,
+    fmax: null,
+    temperature: 0.75,
+    top_p: 0.69,
+    topk: 80,
+    min_p: 0.0,
+    repetition_penalty: 2.4,
+    repetition_window: 96,
+    speaker_cfg_scale: 1.0,
+    seed: null,
+    laci: false,
+    min_chunk_words: 48,
+    max_chunk_chars: 680,
+    sentence_pause_ms: 250,
+    paragraph_pause_ms: 650,
+    chapter_pause_ms: 1400,
+    normalize_chunk_loudness: true,
+    target_lufs: -18.0,
+  };
+
+  function createDefaultProfile() {
+    const firstSpeaker = (zonos.speakers.length ? zonos.speakers : BUILTIN_FALLBACK_SPEAKERS)[0];
+    return {
+      id: `prof-${crypto.randomUUID().slice(0, 8)}`,
+      name: t('profiles.newProfileName', { num: state.profiles.length + 1 }),
+      description: '',
+      speaker_mode: 'builtin',
+      speaker_id: firstSpeaker?.id || null,
+      reference_audio_filename: null,
+      language: getUiLocale() === 'en' ? 'en_us' : 'cs',
+      ...DEFAULT_PROFILE_PARAMS,
+      controls: {},
+      test_text: t('profiles.defaultTestText'),
+    };
+  }
+
+  $('#btn-reset-profile-defaults').addEventListener('click', () => {
+    const current = collectProfileFromForm(getEditingProfile());
+    const resetDraft = {
+      ...current,
+      ...DEFAULT_PROFILE_PARAMS,
+      controls: {},
+    };
+    loadProfileIntoForm(resetDraft);
+    toast(t('profiles.resetDefaultsToast'), 'info');
+  });
+
+  $('#btn-create-profile').addEventListener('click', async () => {
+    const fresh = createDefaultProfile();
+    await saveUserProfile(fresh);
+    lastShownWarningKey = '';
+    state.profiles = await loadProfilesWithPresets();
+    state.editingProfileId = fresh.id;
+    state.activeProfileId = fresh.id;
+    await setSetting('activeProfileId', fresh.id);
+    renderProfileSelectors();
+    loadProfileIntoForm(fresh);
+    if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    toast(t('profiles.createdToast'), 'ok');
+  });
+
   $('#btn-new-profile').addEventListener('click', async () => {
     const base = collectProfileFromForm(getEditingProfile());
     base.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
@@ -1945,7 +2090,7 @@ async function init() {
     await setSetting('activeProfileId', base.id);
     renderProfileSelectors();
     loadProfileIntoForm(base);
-    toast(t('profiles.createdToast'), 'ok');
+    toast(t('profiles.duplicatedToast'), 'ok');
   });
 
   $('#btn-delete-profile').addEventListener('click', async () => {
@@ -1964,35 +2109,83 @@ async function init() {
     toast(t('profiles.deletedToast'));
   });
 
+  function makeUniqueProfileCopyName(baseName, existingNamesLower) {
+    const cleanBase =
+      String(baseName || '')
+        .trim()
+        .replace(/\s*\((?:kopie|copy)(?:\s+\d+)?\)\s*$/i, '')
+        .trim() || t('profiles.defaultName');
+    const copyWord = t('profiles.copyWord') || 'kopie';
+    let n = 1;
+    while (true) {
+      const candidate = `${cleanBase} (${copyWord} ${n})`;
+      if (!existingNamesLower.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+      n += 1;
+    }
+  }
+
   $('#btn-import-profile').addEventListener('click', () => $('#file-profile-json').click());
   $('#file-profile-json').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const imported = JSON.parse(await file.text());
-      const items = Array.isArray(imported) ? imported : [imported];
-      for (const item of items) {
-        if (!item.id) item.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
+      const rawItems = Array.isArray(imported) ? imported : [imported];
+      const currentProfiles = await loadProfilesWithPresets();
+      const existingIds = new Set(currentProfiles.map((p) => p.id).filter(Boolean));
+      const existingNamesLower = new Set(
+        currentProfiles.map((p) => String(p.name || '').trim().toLowerCase()).filter(Boolean)
+      );
+
+      const savedEntries = [];
+      for (const rawItem of rawItems) {
+        if (!rawItem || typeof rawItem !== 'object') {
+          throw new Error('Neplatný objekt profilu');
+        }
+        const item = { ...rawItem };
         if (item.speaker_embedding_base64) {
           decodeFloat32NpyBase64(item.speaker_embedding_base64);
         }
+        const hadCollision = Boolean(item.id && existingIds.has(item.id));
+        if (!item.id || hadCollision) {
+          let nextId = `prof-${crypto.randomUUID().slice(0, 8)}`;
+          while (existingIds.has(nextId)) {
+            nextId = `prof-${crypto.randomUUID().slice(0, 8)}`;
+          }
+          item.id = nextId;
+        }
+        const baseName = String(item.name || '').trim() || t('profiles.defaultName');
+        item.name = hadCollision ? makeUniqueProfileCopyName(baseName, existingNamesLower) : baseName;
+
+        existingIds.add(item.id);
+        existingNamesLower.add(item.name.trim().toLowerCase());
         await saveUserProfile(item);
+        savedEntries.push({ item, hadCollision });
       }
+      if (!savedEntries.length) {
+        throw new Error('Soubor neobsahuje žádný profil');
+      }
+      const first = savedEntries[0].item;
+      const firstCollision = savedEntries[0].hadCollision;
       state.profiles = await loadProfilesWithPresets();
-      state.activeProfileId = items[0].id;
-      state.editingProfileId = items[0].id;
-      await setSetting('activeProfileId', items[0].id);
+      state.activeProfileId = first.id;
+      state.editingProfileId = first.id;
+      await setSetting('activeProfileId', first.id);
       renderProfileSelectors();
       loadProfileIntoForm(getEditingProfile());
       const hasPre = Boolean(
-        items[0].speaker_embedding_base64 ||
-          (Array.isArray(items[0].speaker_reference_codes) && items[0].speaker_reference_codes.length)
+        first.speaker_embedding_base64 ||
+          (Array.isArray(first.speaker_reference_codes) && first.speaker_reference_codes.length)
       );
-      const profName = items[0].name || items[0].id;
+      const profName = first.name || first.id;
       toast(
-        hasPre
-          ? t('profiles.importedPortableToast', { name: profName })
-          : t('profiles.importedToast', { name: profName }),
+        firstCollision
+          ? t('profiles.importedCopyToast', { name: profName })
+          : hasPre
+            ? t('profiles.importedPortableToast', { name: profName })
+            : t('profiles.importedToast', { name: profName }),
         'ok'
       );
     } catch (err) {

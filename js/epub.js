@@ -177,7 +177,7 @@ async function parseTocMap(zip, opfPath, manifestById, spineTocId) {
         const links = allByLocalName(doc, 'a');
         for (const a of links) {
           const href = a.getAttribute('href');
-          const label = (a.textContent || '').replace(/\s+/g, ' ').trim();
+          const label = cleanText(a.textContent);
           if (href && label) {
             const target = resolveRelativePath(item.fullPath, href);
             if (target && !tocMap.has(target)) tocMap.set(target, label);
@@ -199,7 +199,7 @@ async function parseTocMap(zip, opfPath, manifestById, spineTocId) {
       for (const np of navPoints) {
         const textEl = firstByLocalName(np, 'text');
         const contentEl = firstByLocalName(np, 'content');
-        const label = (textEl?.textContent || '').replace(/\s+/g, ' ').trim();
+        const label = cleanText(textEl?.textContent);
         const src = contentEl?.getAttribute('src');
         if (label && src) {
           const target = resolveRelativePath(ncxItem.fullPath, src);
@@ -209,6 +209,15 @@ async function parseTocMap(zip, opfPath, manifestById, spineTocId) {
     }
   }
   return tocMap;
+}
+
+function cleanText(str) {
+  return String(str || '')
+    .replace(/\u00ad/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 const BLOCK_TAGS = new Set([
@@ -265,7 +274,7 @@ function extractChapterBlocks(xhtmlText) {
     if (SKIP_TAGS.has(tag)) return;
 
     if (BLOCK_TAGS.has(tag) && !hasNestedBlock(node)) {
-      const text = (node.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      const text = cleanText(node.textContent);
       if (text) {
         const isHeading = /^h[1-6]$/.test(tag);
         if (isHeading && !firstHeading) firstHeading = text;
@@ -279,7 +288,7 @@ function extractChapterBlocks(xhtmlText) {
     }
 
     if ((tag === 'div' || tag === 'section' || tag === 'td') && node.children.length === 0) {
-      const text = (node.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      const text = cleanText(node.textContent);
       if (text) blocks.push({ type: 'p', tag: 'p', text });
       return;
     }
@@ -294,9 +303,8 @@ function extractChapterBlocks(xhtmlText) {
   // Fallback if book uses plain text / <br> inside <body> without <p> tags
   if (!blocks.length) {
     const rawLines = (body.textContent || '')
-      .replace(/\u00a0/g, ' ')
       .split(/\n{2,}/)
-      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .map((s) => cleanText(s))
       .filter(Boolean);
     for (const line of rawLines) {
       blocks.push({ type: 'p', tag: 'p', text: line });

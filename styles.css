@@ -574,6 +574,11 @@ body {
 .field-row label {
   font-weight: 600;
 }
+.field-hint {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.25;
+}
 .field-row input[type="text"],
 .field-row input[type="url"],
 .field-row input[type="number"],
@@ -606,6 +611,26 @@ body {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 0.75rem;
+}
+.dialog-grid-5 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 0.75rem;
+}
+.dialog-section-heading {
+  margin: 0.35rem 0 0.55rem;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+.dialog-section-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.7rem 0.85rem;
+  margin-bottom: 0.9rem;
+  background: var(--surface);
+}
+.dialog-section-box .dialog-section-heading {
+  margin-top: 0;
 }
 
 .progress-wrap {
@@ -668,6 +693,22 @@ body {
   margin-top: 0.35rem;
 }
 
+.steering-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin: 0.25rem 0 0.45rem;
+}
+.steering-section-header .dialog-section-heading {
+  margin: 0;
+}
+.steering-categories {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-bottom: 0.9rem;
+}
 .steering-details {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -675,15 +716,45 @@ body {
   margin-bottom: 0.9rem;
   background: var(--surface);
 }
+.steering-categories .steering-details {
+  margin-bottom: 0;
+}
+.steering-details-secondary {
+  border-style: dashed;
+}
 .steering-details summary {
   cursor: pointer;
-  font-weight: 650;
+  font-weight: 700;
   font-size: 0.9rem;
-}
-.steering-toolbar {
   display: flex;
-  justify-content: flex-end;
-  margin-top: 0.5rem;
+  align-items: center;
+  gap: 0.45rem;
+  list-style: none;
+}
+.steering-details summary::-webkit-details-marker {
+  display: none;
+}
+.steering-details summary::before {
+  content: "▸";
+  display: inline-block;
+  font-size: 1.3em;
+  line-height: 1;
+  color: var(--text);
+  opacity: 0.75;
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+.steering-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.steering-active-badge {
+  margin-left: auto;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .controls-grid {
   display: grid;
@@ -691,22 +762,8 @@ body {
   gap: 0.65rem 1rem;
   margin-top: 0.55rem;
 }
-.steering-group-title {
-  grid-column: 1 / -1;
-  margin-top: 0.45rem;
-  padding-top: 0.55rem;
-  border-top: 1px dashed var(--border);
-  font-size: 0.85rem;
-  font-weight: 700;
-}
-.steering-group-title:first-child {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: none;
-}
 .steering-group-desc {
-  grid-column: 1 / -1;
-  margin: -0.4rem 0 0.15rem;
+  margin: 0.35rem 0 0.2rem;
   font-size: 0.78rem;
   color: var(--muted);
 }

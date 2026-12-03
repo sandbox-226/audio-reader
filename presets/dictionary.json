@@ -108,5 +108,49 @@
     "stage": "before_norm",
     "enabled": true,
     "note": ""
+  },
+  {
+    "id": "dict-default-cs-major",
+    "pattern": "major",
+    "replacement": "maj-or",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Rozbije anglický BPE token 'major' na české slabiky"
+  },
+  {
+    "id": "dict-default-cs-sever",
+    "pattern": "sever",
+    "replacement": "se-ver",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné: rozbije anglický BPE token 'sever' na české slabiky"
+  },
+  {
+    "id": "dict-default-cs-moment",
+    "pattern": "moment",
+    "replacement": "mo-ment",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné: rozbije anglický BPE token 'moment' na české slabiky"
+  },
+  {
+    "id": "dict-default-cs-program",
+    "pattern": "program",
+    "replacement": "prog-ram",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné: rozbije anglický BPE token 'program' na české slabiky"
   }
 ]

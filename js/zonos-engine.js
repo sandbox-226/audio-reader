@@ -286,9 +286,9 @@ export function computeProfileSignature(profile) {
     speaking_rate: profile.speaking_rate ?? null,
     loudness: profile.loudness ?? null,
     fmax: profile.fmax ?? null,
-    temperature: Number(profile.temperature ?? 0.55).toFixed(2),
+    temperature: Number(profile.temperature ?? 0.75).toFixed(2),
     topk: profile.topk ?? 80,
-    top_p: Number(profile.top_p ?? 0.72).toFixed(2),
+    top_p: Number(profile.top_p ?? 0.69).toFixed(2),
     min_p: Number(profile.min_p ?? 0.0).toFixed(2),
     repetition_penalty: Number(profile.repetition_penalty ?? 2.4).toFixed(2),
     repetition_window: profile.repetition_window ?? 96,
@@ -299,6 +299,7 @@ export function computeProfileSignature(profile) {
     target_lufs: Number(profile.target_lufs ?? -18.0).toFixed(1),
     sentence_pause_ms: profile.sentence_pause_ms ?? 250,
     paragraph_pause_ms: profile.paragraph_pause_ms ?? 650,
+    chapter_pause_ms: profile.chapter_pause_ms ?? 1400,
   };
   const json = JSON.stringify(relevant);
   let hash = 2166136261;
@@ -550,9 +551,9 @@ export class ZonosBrowserEngine {
       format: 'wav',
       language: zonosLang,
       text_normalization: false, // normalized by our client-side pipeline
-      temperature: Number(profile?.temperature ?? 0.55),
+      temperature: Number(profile?.temperature ?? 0.75),
       topk: Number(profile?.topk ?? 80),
-      top_p: Number(profile?.top_p ?? 0.72),
+      top_p: Number(profile?.top_p ?? 0.69),
       min_p: Number(profile?.min_p ?? 0.0),
       repetition_penalty: Number(profile?.repetition_penalty ?? 2.4),
       repetition_window: Number(profile?.repetition_window ?? 96),
@@ -720,11 +721,19 @@ export class ZonosBrowserEngine {
 
     // LACI guardrails
     if (payload.laci) {
-      const laciLangs = this.capabilities?.laci_languages || [];
-      if (laciLangs.length && !laciLangs.includes(zonosLang)) {
+      const laciLangs = this.capabilities?.laci_languages;
+      if (Array.isArray(laciLangs) && !laciLangs.includes(zonosLang)) {
         payload.laci = false;
+        warnings.push(
+          laciLangs.length === 0
+            ? 'Engine nemá načtené LACI hlavy — generuji bez LACI.'
+            : `Engine nemá načtené LACI hlavy pro jazyk „${zonosLang}“ — generuji bez LACI.`
+        );
       } else if (payload.speaker_cfg_scale !== 1.0) {
         payload.speaker_cfg_scale = 1.0;
+        warnings.push(
+          'Při zapnutém LACI byla věrnost hlasu (speaker_cfg_scale) automaticky nastavena na 1.0.'
+        );
       }
     }
 

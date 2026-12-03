@@ -3,6 +3,10 @@
 
 const ZONOS_LANG_MAP = {
   cs: 'cs',
+  cz: 'cs',
+  'cs-cz': 'cs',
+  cs_cz: 'cs',
+  czech: 'cs',
   ces: 'cs',
   cze: 'cs',
   sk: 'sk',
@@ -201,16 +205,144 @@ const CS_ABBREVS = [
   [/\bnapř\./gi, 'například'],
   [/\batd\./gi, 'a tak dále'],
   [/\bapod\./gi, 'a podobně'],
+  [/\baj\./gi, 'a jiné'],
   [/\btj\./gi, 'to jest'],
   [/\btzn\./gi, 'to znamená'],
   [/\bresp\./gi, 'respektive'],
   [/\bmj\./gi, 'mimo jiné'],
+  [/\bpříp\./gi, 'případně'],
+  [/\bvč\./gi, 'včetně'],
+  [/\bpozn\./gi, 'poznámka'],
   [/\bč\.\s*(?=\d)/gi, 'číslo '],
   [/\bstr\.\s*(?=\d)/gi, 'strana '],
   [/\bkap\.\s*(?=\d)/gi, 'kapitola '],
   [/\bstol\./gi, 'století'],
   [/\bcca\b\.?/gi, 'zhruba'],
 ];
+
+const CS_ORDINAL_ONES_STEM = ['', '', 'druh', '', 'čtvrt', 'pát', 'šest', 'sedm', 'osm', 'devát'];
+const CS_ORDINAL_TEENS_STEM = [
+  'desát',
+  'jedenáct',
+  'dvanáct',
+  'třináct',
+  'čtrnáct',
+  'patnáct',
+  'šestnáct',
+  'sedmnáct',
+  'osmnáct',
+  'devatenáct',
+];
+const CS_ORDINAL_TENS_STEM = ['', '', 'dvacát', 'třicát', 'čtyřicát', 'padesát', 'šedesát', 'sedmdesát', 'osmdesát', 'devadesát'];
+
+function czechOrdinal(n, gender = 'm') {
+  const suffix = gender === 'f' ? 'á' : gender === 'n' ? 'é' : 'ý';
+  if (n === 1) return 'první';
+  if (n === 3) return 'třetí';
+  if (n >= 2 && n <= 9) return `${CS_ORDINAL_ONES_STEM[n]}${suffix}`;
+  if (n >= 10 && n <= 19) return `${CS_ORDINAL_TEENS_STEM[n - 10]}${suffix}`;
+  if (n >= 20 && n <= 99) {
+    const t = Math.floor(n / 10);
+    const o = n % 10;
+    const head = `${CS_ORDINAL_TENS_STEM[t]}${suffix}`;
+    return o > 0 ? `${head} ${czechOrdinal(o, gender)}` : head;
+  }
+  if (n === 100) return `st${suffix}`;
+  return czechNumberToWords(n);
+}
+
+const CS_ORDINAL_NOUN_GENDERS = new Map([
+  ['století', 'n'],
+  ['tisíciletí', 'n'],
+  ['místo', 'n'],
+  ['patro', 'n'],
+  ['číslo', 'n'],
+  ['kolo', 'n'],
+  ['vydání', 'n'],
+  ['kapitola', 'f'],
+  ['strana', 'f'],
+  ['stránka', 'f'],
+  ['část', 'f'],
+  ['kniha', 'f'],
+  ['třída', 'f'],
+  ['řada', 'f'],
+  ['díl', 'm'],
+  ['ročník', 'm'],
+  ['svazek', 'm'],
+  ['den', 'm'],
+  ['rok', 'm'],
+  ['stupeň', 'm'],
+]);
+
+function czechDecimalToWords(intStr, fracStr, sign = '') {
+  const prefix = sign ? 'mínus ' : '';
+  const a = Number(intStr);
+  const b = Number(fracStr);
+  const intWord =
+    a === 1
+      ? 'jedna celá'
+      : a === 2
+        ? 'dvě celé'
+        : a >= 3 && a <= 4
+          ? `${czechNumberToWords(a)} celé`
+          : `${czechNumberToWords(a)} celých`;
+  let fracWord;
+  if (/^0+$/.test(fracStr)) {
+    fracWord = Array(fracStr.length).fill('nula').join(' ');
+  } else if (fracStr.startsWith('0')) {
+    const leadingZeros = fracStr.match(/^0+/)[0].length;
+    const restNum = Number(fracStr.slice(leadingZeros));
+    const restWord = restNum === 1 ? 'jedna' : restNum === 2 ? 'dvě' : czechNumberToWords(restNum);
+    fracWord = `${Array(leadingZeros).fill('nula').join(' ')} ${restWord}`;
+  } else {
+    fracWord = b === 1 ? 'jedna' : b === 2 ? 'dvě' : czechNumberToWords(b);
+  }
+  return `${prefix}${intWord} ${fracWord}`;
+}
+
+function formatCzechNumUnit(sign, numStr, forms) {
+  const cleanNum = numStr.replace(/[\s\u00a0]/g, '');
+  const prefix = sign ? 'mínus ' : '';
+  if (cleanNum.includes(',')) {
+    const [intStr, fracStr] = cleanNum.split(',');
+    const a = Number(intStr);
+    const b = Number(fracStr);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a >= 1_000_000 || fracStr.length > 9) {
+      return null;
+    }
+    return `${czechDecimalToWords(intStr, fracStr, sign)} ${forms.genSg}`;
+  }
+  const n = Number(cleanNum);
+  if (!Number.isFinite(n) || n >= 1_000_000_000) return null;
+  if (n === 1) {
+    const oneWord = forms.gender === 'm' ? 'jeden' : forms.gender === 'n' ? 'jedno' : 'jedna';
+    return `${prefix}${oneWord} ${forms.one}`;
+  }
+  if (n >= 2 && n <= 4) {
+    const numWord = n === 2 ? (forms.gender === 'm' ? 'dva' : 'dvě') : czechNumberToWords(n);
+    return `${prefix}${numWord} ${forms.few}`;
+  }
+  return `${prefix}${czechNumberToWords(n)} ${forms.many}`;
+}
+
+const CS_UNIT_FORMS = {
+  '°c': { one: 'stupeň Celsia', few: 'stupně Celsia', many: 'stupňů Celsia', genSg: 'stupně Celsia', gender: 'm' },
+  'km/h': { one: 'kilometr za hodinu', few: 'kilometry za hodinu', many: 'kilometrů za hodinu', genSg: 'kilometru za hodinu', gender: 'm' },
+  km: { one: 'kilometr', few: 'kilometry', many: 'kilometrů', genSg: 'kilometru', gender: 'm' },
+  cm: { one: 'centimetr', few: 'centimetry', many: 'centimetrů', genSg: 'centimetru', gender: 'm' },
+  mm: { one: 'milimetr', few: 'milimetry', many: 'milimetrů', genSg: 'milimetru', gender: 'm' },
+  kg: { one: 'kilogram', few: 'kilogramy', many: 'kilogramů', genSg: 'kilogramu', gender: 'm' },
+  'hod.': { one: 'hodina', few: 'hodiny', many: 'hodin', genSg: 'hodiny', gender: 'f' },
+  'min.': { one: 'minuta', few: 'minuty', many: 'minut', genSg: 'minuty', gender: 'f' },
+  'tis.': { one: 'tisíc', few: 'tisíce', many: 'tisíc', genSg: 'tisíce', gender: 'm' },
+  'mil.': { one: 'milion', few: 'miliony', many: 'milionů', genSg: 'milionu', gender: 'm' },
+  'mld.': { one: 'miliarda', few: 'miliardy', many: 'miliard', genSg: 'miliardy', gender: 'f' },
+};
+
+const CS_CURRENCY_CZK = { one: 'koruna česká', few: 'koruny české', many: 'korun českých', genSg: 'koruny české', gender: 'f' };
+const CS_CURRENCY_EUR = { one: 'euro', few: 'eura', many: 'eur', genSg: 'eura', gender: 'n' };
+const CS_CURRENCY_USD = { one: 'dolar', few: 'dolary', many: 'dolarů', genSg: 'dolaru', gender: 'm' };
+const CS_PERCENT = { one: 'procento', few: 'procenta', many: 'procent', genSg: 'procenta', gender: 'n' };
 
 function normalizeCzechText(input) {
   let text = input;
@@ -249,47 +381,54 @@ function normalizeCzechText(input) {
     return `${hWord} ${mWord}`;
   });
 
-  // Currencies: Kč, €, $
-  text = text.replace(/\b(\d[\d\s\u00a0]*)\s*Kč(?![\p{L}\p{N}])/gu, (_, rawNum) => {
-    const n = Number(rawNum.replace(/[\s\u00a0]/g, ''));
-    if (!Number.isFinite(n) || n >= 1_000_000_000) return _;
-    const unit = n === 1 ? 'koruna česká' : n >= 2 && n <= 4 ? 'koruny české' : 'korun českých';
-    const numWord = n === 1 ? 'jedna' : n === 2 ? 'dvě' : czechNumberToWords(n);
-    return `${numWord} ${unit}`;
+  // Ordinals before common Czech nouns: "20. století", "3. kapitola", "1. díl"
+  text = text.replace(
+    /\b([1-9]\d?)\.\s+(století|tisíciletí|místo|patro|číslo|kolo|vydání|kapitola|strana|stránka|část|kniha|třída|řada|díl|ročník|svazek|den|rok|stupeň)(?![\p{L}\p{N}])/giu,
+    (_, numStr, noun) => {
+      const gender = CS_ORDINAL_NOUN_GENDERS.get(noun.toLowerCase()) || 'm';
+      return `${czechOrdinal(Number(numStr), gender)} ${noun}`;
+    }
+  );
+
+  // Currencies: Kč, €, EUR, $, USD (suffix and prefix forms)
+  text = text.replace(/(?<![\p{L}\p{N}])([-−]?)\s*(\d[\d\s\u00a0]*(?:,\d+)?)\s*Kč(?![\p{L}\p{N}])/gu, (m, sign, numStr) => {
+    return formatCzechNumUnit(sign, numStr, CS_CURRENCY_CZK) ?? m;
+  });
+  text = text.replace(/(?<![\p{L}\p{N}])([-−]?)\s*(\d[\d\s\u00a0]*(?:,\d+)?)\s*(?:€|EUR)(?![\p{L}\p{N}])/giu, (m, sign, numStr) => {
+    return formatCzechNumUnit(sign, numStr, CS_CURRENCY_EUR) ?? m;
+  });
+  text = text.replace(/(?:€|EUR)\s*([-−]?)(\d+(?:,\d+)?)(?![\p{L}\p{N}])/giu, (m, sign, numStr) => {
+    return formatCzechNumUnit(sign, numStr, CS_CURRENCY_EUR) ?? m;
+  });
+  text = text.replace(/(?<![\p{L}\p{N}])([-−]?)\s*(\d[\d\s\u00a0]*(?:,\d+)?)\s*(?:\$|USD)(?![\p{L}\p{N}])/giu, (m, sign, numStr) => {
+    return formatCzechNumUnit(sign, numStr, CS_CURRENCY_USD) ?? m;
+  });
+  text = text.replace(/(?<![\p{L}\p{N}])\$(?:USD)?\s*([-−]?)(\d+(?:,\d+)?)(?![\p{L}\p{N}])/giu, (m, sign, numStr) => {
+    return formatCzechNumUnit(sign, numStr, CS_CURRENCY_USD) ?? m;
   });
 
-  text = text.replace(/\b(\d[\d\s\u00a0]*)\s*%/g, (_, rawNum) => {
-    const n = Number(rawNum.replace(/[\s\u00a0]/g, ''));
-    if (!Number.isFinite(n) || n >= 1_000_000_000) return _;
-    const unit = n === 1 ? 'procento' : n >= 2 && n <= 4 ? 'procenta' : 'procent';
-    return `${czechNumberToWords(n)} ${unit}`;
+  // Percentages
+  text = text.replace(/(?<![\p{L}\p{N}])([-−]?)\s*(\d[\d\s\u00a0]*(?:,\d+)?)\s*%/gu, (m, sign, numStr) => {
+    return formatCzechNumUnit(sign, numStr, CS_PERCENT) ?? m;
   });
+
+  // Temperature & common Czech units: °C, km/h, km, cm, mm, kg, hod., min., tis., mil., mld.
+  text = text.replace(
+    /(?<![\p{L}\p{N}])([-−]?)(?=\d)(\d[\d\s\u00a0]*(?:,\d+)?)\s*(°\s*C|km\/h|km|cm|mm|kg|hod\.|min\.|tis\.|mil\.|mld\.)(?![\p{L}\p{N}])/giu,
+    (m, sign, numStr, rawUnit) => {
+      const unitKey = rawUnit.toLowerCase().replace(/\s+/g, '');
+      const forms = CS_UNIT_FORMS[unitKey];
+      if (!forms) return m;
+      return formatCzechNumUnit(sign, numStr, forms) ?? m;
+    }
+  );
 
   // Decimal numbers: 3,14 / 3,05 / 0,05 / 1,5
-  text = text.replace(/\b(\d+),(\d+)\b/g, (_, intPart, fracPart) => {
+  text = text.replace(/(?<![\p{L}\p{N}])([-−]?)(?=\d)(\d+),(\d+)\b/gu, (m, sign, intPart, fracPart) => {
     const a = Number(intPart);
     const b = Number(fracPart);
-    if (!Number.isFinite(a) || !Number.isFinite(b) || a >= 1_000_000 || fracPart.length > 9) return _;
-    const intWord =
-      a === 1
-        ? 'jedna celá'
-        : a === 2
-          ? 'dvě celé'
-          : a >= 3 && a <= 4
-            ? `${czechNumberToWords(a)} celé`
-            : `${czechNumberToWords(a)} celých`;
-    let fracWord;
-    if (/^0+$/.test(fracPart)) {
-      fracWord = Array(fracPart.length).fill('nula').join(' ');
-    } else if (fracPart.startsWith('0')) {
-      const leadingZeros = fracPart.match(/^0+/)[0].length;
-      const restNum = Number(fracPart.slice(leadingZeros));
-      const restWord = restNum === 1 ? 'jedna' : restNum === 2 ? 'dvě' : czechNumberToWords(restNum);
-      fracWord = `${Array(leadingZeros).fill('nula').join(' ')} ${restWord}`;
-    } else {
-      fracWord = b === 1 ? 'jedna' : b === 2 ? 'dvě' : czechNumberToWords(b);
-    }
-    return `${intWord} ${fracWord}`;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a >= 1_000_000 || fracPart.length > 9) return m;
+    return czechDecimalToWords(intPart, fracPart, sign);
   });
 
   // Remaining standalone integers (up to 9 digits, including space-grouped like 12 500)
@@ -502,7 +641,11 @@ export function parseImportedDictionaryJson(rawInput, existingEntries = []) {
 }
 
 export function normalizeTextForTts(text, { language = 'cs', useTextNorm = true, useCustomDict = true, dictionary = [] } = {}) {
-  let out = String(text || '').replace(/\u00a0/g, ' ').trim();
+  let out = String(text || '')
+    .replace(/\u00ad/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .trim();
   if (!out) return '';
 
   const zonosLang = resolveZonosLanguage(language);
@@ -602,7 +745,7 @@ function splitLongPiece(text, maxChars) {
  */
 export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguage = 'cs') {
   const minWords = Math.max(0, Number(profile?.min_chunk_words ?? 48));
-  const maxChars = Math.max(120, Number(profile?.max_chunk_chars ?? 680));
+  const maxChars = Math.max(80, Number(profile?.max_chunk_chars ?? 680));
   const lang = profile?.language || bookLanguage || 'cs';
   const normOpts = {
     language: lang,

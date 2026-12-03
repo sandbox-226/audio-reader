@@ -28,7 +28,7 @@
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol" data-i18n="topbar.toc" data-i18n-title="topbar.tocTitle">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
-      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.7</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.19</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm" data-i18n="topbar.openEpub">📂 Otevřít EPUB</button>
@@ -218,7 +218,8 @@
       <div class="profile-toolbar">
         <ul id="modal-profile-list" class="profile-chip-list"></ul>
         <div class="profile-toolbar-btns">
-          <button type="button" id="btn-new-profile" class="btn secondary btn-xs" data-i18n="profiles.duplicateBtn">+ Duplikovat</button>
+          <button type="button" id="btn-create-profile" class="btn primary btn-xs" data-i18n="profiles.newBtn">+ Nový</button>
+          <button type="button" id="btn-new-profile" class="btn secondary btn-xs" data-i18n="profiles.duplicateBtn">Duplikovat</button>
           <button type="button" id="btn-import-profile" class="btn ghost btn-xs" data-i18n="profiles.importBtn">📥 Import JSON</button>
           <input type="file" id="file-profile-json" accept=".json,application/json" hidden>
           <button type="button" id="btn-export-profile" class="btn ghost btn-xs" data-i18n="profiles.exportBtn">📤 Export JSON</button>
@@ -269,22 +270,32 @@
         </div>
       </div>
 
-      <div class="dialog-grid-4">
+      <div class="dialog-grid-5">
         <div class="field-row">
           <label for="pf-temperature" data-i18n="profiles.temperatureLabel">Teplota</label>
-          <input type="number" id="pf-temperature" step="0.05" min="0" max="1.5" value="0.55">
+          <input type="number" id="pf-temperature" step="0.05" min="0" max="1.5" value="0.75">
+          <span class="field-hint" data-i18n="profiles.temperatureHint">Doporučeno: 0.55–0.85 (výchozí 0.75)</span>
         </div>
         <div class="field-row">
           <label for="pf-top-p" data-i18n="profiles.topPLabel">Top-p</label>
-          <input type="number" id="pf-top-p" step="0.02" min="0.1" max="1.0" value="0.72">
+          <input type="number" id="pf-top-p" step="0.02" min="0.1" max="1.0" value="0.69">
+          <span class="field-hint" data-i18n="profiles.topPHint">Doporučeno: 0.60–0.85 (výchozí 0.69)</span>
         </div>
         <div class="field-row">
-          <label for="pf-min-words" data-i18n="profiles.minWordsLabel">Min. slov v bloku</label>
-          <input type="number" id="pf-min-words" min="10" max="160" value="52">
+          <label for="pf-topk" data-i18n="profiles.topkLabel">Top-k</label>
+          <input type="number" id="pf-topk" step="1" min="0" max="500" value="80">
+          <span class="field-hint" data-i18n="profiles.topkHint">Doporučeno: 40–100 (výchozí 80; 0 = vyp.)</span>
         </div>
         <div class="field-row">
-          <label for="pf-max-chars" data-i18n="profiles.maxCharsLabel">Max. znaků v bloku</label>
-          <input type="number" id="pf-max-chars" min="160" max="1400" value="720">
+          <label for="pf-rep-penalty" data-i18n="profiles.repPenaltyLabel">Potlačení opakování</label>
+          <input type="number" id="pf-rep-penalty" step="0.1" min="1.0" max="5.0" value="2.4">
+          <span class="field-hint" data-i18n="profiles.repPenaltyHint">Doporučeno: 2.0–2.8 (výchozí 2.4; 1.0 = vyp.)</span>
+        </div>
+        <div class="field-row">
+          <label for="pf-speaker-cfg" data-i18n="profiles.speakerCfgLabel">Věrnost hlasu (CFG)</label>
+          <input type="number" id="pf-speaker-cfg" step="0.1" min="0.0" max="5.0" value="1.0">
+          <span class="field-hint" data-i18n="profiles.speakerCfgHint">Doporučeno: 1.0 (vyp.); klon 1.0–1.5</span>
+          <span id="pf-speaker-cfg-laci-hint" class="muted small" data-i18n="profiles.speakerCfgLaciHint" hidden>Při zapnutém LACI musí být 1.0</span>
         </div>
       </div>
 
@@ -298,16 +309,82 @@
         <div class="field-row">
           <label for="pf-target-lufs" data-i18n="profiles.targetLufsLabel">Cílová hlasitost (LUFS)</label>
           <input type="number" id="pf-target-lufs" step="0.5" min="-26" max="-13" value="-18.0">
+          <span class="field-hint" data-i18n="profiles.targetLufsHint">Doporučeno: -20 až -16 LUFS (audioknihy -18)</span>
         </div>
       </div>
 
-      <details class="steering-details" open>
-        <summary data-i18n="profiles.steeringSummary">Emoce a styl projevu (barva hlasu a herecký přednes)</summary>
-        <div class="steering-toolbar">
-          <button type="button" id="btn-reset-controls" class="btn ghost btn-xs" data-i18n="profiles.resetControlsBtn">Vynulovat směry</button>
+      <div class="dialog-grid-2">
+        <div class="field-row checkbox-row">
+          <label><input type="checkbox" id="pf-use-textnorm" checked> <span data-i18n="profiles.useTextnormLabel">Normalizace textu (čísla, data, měny a zkratky)</span></label>
         </div>
-        <div id="pf-controls-grid" class="controls-grid"></div>
-      </details>
+        <div class="field-row checkbox-row">
+          <label><input type="checkbox" id="pf-use-custom-dict" checked> <span data-i18n="profiles.useCustomDictLabel">Uživatelský slovník výslovnosti a textových náhrad</span></label>
+        </div>
+      </div>
+
+      <div class="dialog-section-box">
+        <h3 class="dialog-section-heading" data-i18n="profiles.chunkingTitle">Dělení textu a pauzy při čtení</h3>
+        <div class="dialog-grid-5">
+          <div class="field-row">
+            <label for="pf-min-words" data-i18n="profiles.minWordsLabel">Min. slov na úsek</label>
+            <input type="number" id="pf-min-words" min="0" max="200" step="2" value="48">
+            <span class="field-hint" data-i18n="profiles.minWordsHint">Doporučeno: 35–60 (výchozí 48)</span>
+          </div>
+          <div class="field-row">
+            <label for="pf-max-chars" data-i18n="profiles.maxCharsLabel">Max. znaků na úsek</label>
+            <input type="number" id="pf-max-chars" min="80" max="1800" step="20" value="680">
+            <span class="field-hint" data-i18n="profiles.maxCharsHint">Doporučeno: 500–800 (výchozí 680)</span>
+          </div>
+          <div class="field-row">
+            <label for="pf-pause-sentence" data-i18n="profiles.pauseSentenceLabel">Pauza mezi větami (ms)</label>
+            <input type="number" id="pf-pause-sentence" min="0" max="3000" step="50" value="250">
+            <span class="field-hint" data-i18n="profiles.pauseSentenceHint">Doporučeno: 200–400 ms (výchozí 250)</span>
+          </div>
+          <div class="field-row">
+            <label for="pf-pause-paragraph" data-i18n="profiles.pauseParagraphLabel">Pauza mezi odstavci (ms)</label>
+            <input type="number" id="pf-pause-paragraph" min="0" max="5000" step="50" value="650">
+            <span class="field-hint" data-i18n="profiles.pauseParagraphHint">Doporučeno: 550–900 ms (výchozí 650)</span>
+          </div>
+          <div class="field-row">
+            <label for="pf-pause-chapter" data-i18n="profiles.pauseChapterLabel">Pauza mezi kapitolami (ms)</label>
+            <input type="number" id="pf-pause-chapter" min="0" max="8000" step="100" value="1400">
+            <span class="field-hint" data-i18n="profiles.pauseChapterHint">Doporučeno: 1000–2000 ms (výchozí 1400)</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="steering-section-header">
+        <h3 class="dialog-section-heading" data-i18n="profiles.steeringSummary">Emoce a styl projevu</h3>
+        <button type="button" id="btn-reset-controls" class="btn ghost btn-xs" data-i18n="profiles.resetControlsBtn">Vynulovat směry</button>
+      </div>
+      <div id="pf-controls-grid" class="steering-categories">
+        <details id="pf-steering-voice" class="steering-details" open>
+          <summary>
+            <span data-i18n="profiles.steeringGroupVoiceTitle">Barva, výška a charakter hlasu</span>
+            <span id="pf-steering-voice-count" class="steering-active-badge" hidden></span>
+          </summary>
+          <p class="steering-group-desc" data-i18n="profiles.steeringGroupVoiceDesc">Úpravy speaker embeddingu (raw) — v režimu Automaticky přepnou syntézu na speaker_mode=embedding.</p>
+          <div id="pf-controls-voice" class="controls-grid"></div>
+        </details>
+
+        <details id="pf-steering-delivery" class="steering-details" open>
+          <summary>
+            <span data-i18n="profiles.steeringGroupDeliveryTitle">Herecký přednes, tempo a srozumitelnost</span>
+            <span id="pf-steering-delivery-count" class="steering-active-badge" hidden></span>
+          </summary>
+          <p class="steering-group-desc" data-i18n="profiles.steeringGroupDeliveryDesc">Skryté vrstvy modelu (attnres_source) — fungují v každém režimu přenosu hlasu.</p>
+          <div id="pf-controls-delivery" class="controls-grid"></div>
+        </details>
+
+        <details id="pf-steering-emotions" class="steering-details steering-details-secondary">
+          <summary>
+            <span data-i18n="profiles.steeringGroupEmotionsTitle">Nálady a konkrétní emoce</span>
+            <span id="pf-steering-emotions-count" class="steering-active-badge" hidden></span>
+          </summary>
+          <p class="steering-group-desc" data-i18n="profiles.steeringGroupEmotionsDesc">Volitelné emoční zabarvení pro dramatické pasáže nebo specifický charakter vyprávění.</p>
+          <div id="pf-controls-emotions" class="controls-grid"></div>
+        </details>
+      </div>
 
       <div class="sample-box">
         <label for="pf-test-text" data-i18n="profiles.testTextLabel">Testovací úryvek profilu</label>
@@ -320,6 +397,7 @@
 
       <div class="dialog-footer">
         <button type="button" id="btn-save-profile" class="btn primary" data-i18n="profiles.saveBtn">💾 Uložit a použít tento profil</button>
+        <button type="button" id="btn-reset-profile-defaults" class="btn secondary" title="Nastaví parametry formuláře na výchozí hodnoty nového profilu (název a zdroj hlasu zůstanou zachovány)" data-i18n="profiles.resetDefaultsBtn" data-i18n-title="profiles.resetDefaultsTitle">↺ Výchozí parametry</button>
         <button type="button" id="btn-delete-profile" class="btn ghost" data-i18n="profiles.deleteBtn">Smazat profil</button>
       </div>
 
