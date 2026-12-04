@@ -8,6 +8,8 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './manual_cz.md',
+  './manual_en.md',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-192.png',

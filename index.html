@@ -35,6 +35,7 @@
       <input type="file" id="file-epub-input" accept=".epub,application/epub+zip" hidden>
       <button type="button" id="btn-open-library" class="btn ghost btn-sm" title="Uložené knihy v prohlížeči" data-i18n="topbar.library" data-i18n-title="topbar.libraryTitle">📚 Knihovna</button>
       <button type="button" id="btn-open-profiles" class="btn ghost btn-sm" title="Profily hlasu a slovník" data-i18n="topbar.profiles" data-i18n-title="topbar.profilesTitle">🎙 Hlasy</button>
+      <button type="button" id="btn-open-manual" class="btn ghost btn-sm" title="Podrobný manuál a slovníček pojmů" data-i18n="topbar.manual" data-i18n-title="topbar.manualTitle">📖 Manuál</button>
       <button type="button" id="btn-open-model" class="btn ghost btn-sm" title="Nastavení WebGPU modelu a diskové cache" data-i18n-title="topbar.modelTitle">
         <span id="model-status-pill" class="status-pill idle">WebGPU: Nenačteno</span>
       </button>
@@ -450,6 +451,23 @@
       <div class="dialog-footer">
         <button type="button" id="btn-clear-audio-cache" class="btn ghost btn-sm" data-i18n="library.clearAudioBtn">🧹 Vyčistit vygenerovanou audio cache bloků</button>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Dialog 4: Built-in Bilingual User Manual -->
+  <dialog id="dialog-manual" class="app-dialog dialog-wide dialog-manual" aria-labelledby="manual-dialog-title">
+    <div class="dialog-inner manual-dialog-inner">
+      <div class="dialog-header manual-dialog-header">
+        <h2 id="manual-dialog-title" data-i18n="manual.title">Manuál k webové čtečce</h2>
+        <div class="manual-header-actions">
+          <select id="manual-lang-select" class="lang-select" aria-label="Jazyk manuálu" data-i18n-aria-label="manual.langAria">
+            <option value="cs">🇨🇿 CZ</option>
+            <option value="en">🇬🇧 EN</option>
+          </select>
+          <button type="button" id="btn-close-dialog-manual" class="btn ghost btn-xs">✕</button>
+        </div>
+      </div>
+      <div id="manual-content" class="manual-content"></div>
     </div>
   </dialog>
 

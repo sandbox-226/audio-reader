@@ -65,6 +65,18 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; automatically deleted once downloaded or aborted. |
 | **localStorage** | `uiLocale` | Interface language (`cs` / `en`) | Instant language selection on page load. |
 
+### Where and How to Clear Cache & Stored Data
+
+| What you want to clear / reset | Where to click | What gets removed | What stays untouched |
+|---|---|---|---|
+| **All cached chunk MP3 audio** | **`📚 Library`** → `🧹 Clear generated chunk audio cache` | All cached MP3 chunks in `audio_cache` (frees up to 1 GiB) | Uploaded `.epub` books, reading positions, profiles, dictionary, and the ~1 GB WebGPU model |
+| **One specific book** | **`📚 Library`** → `Delete` on that book | Book `.epub` file, its reading bookmark, and its cached MP3 chunks | Other books, voice profiles, dictionary, and the WebGPU model |
+| **Downloaded WebGPU model (~1 GB)** | **`WebGPU: ...`** → `🗑 Clear model from disk cache` | Model weights & encoders in Cache Storage (`zonos3-web-models-*`) | Books, bookmarks, voice profiles, dictionary, and chunk MP3 audio cache |
+| **Old app version (shell cache only)** | **Pull-to-Refresh** (pull down at top of page) | Temporary app shell files (`epub-zonos-shell-*`) and loads latest version | Downloaded ~1 GB model, books, profiles, dictionary, and chunk MP3 cache |
+| **Precomputed voice inside a profile** | **`🎙 Voices`** → `✕ Clear precomputed voice` | Saved 192D embedding and reference codes in that profile | All other profile settings and everything else |
+| **Reset profiles & dictionary to defaults** | **`🎙 Voices`** → `↺ Restore project defaults` | Clears custom edits to profiles & dictionary and restores project presets | Uploaded books, bookmarks, and the WebGPU model |
+| **Complete factory reset** | Browser settings (*Clear site data*) | Everything stored for this site (IndexedDB, Cache Storage, OPFS, localStorage) | — |
+
 ---
 
 ## 3. Reader Interface, Library & Appearance
@@ -287,18 +299,27 @@ Steering sliders shape vocal traits and performance without needing another voic
 
 Located at the bottom of the **`🎙 Voices`** dialog. Fixes abbreviations, foreign names, loanwords, or tricky endings before sending text to the neural model.
 
+### Why the Dictionary Matters Mainly for Czech (and How It Affects the Model)
+**ZONOS3-Mini** does not rely on an external Czech phonetic dictionary — instead, it feeds text through a **multilingual 8,192-token BPE tokenizer** dominated by English subwords. While English needs very few fixes, Czech words trigger four common issues that the dictionary solves directly:
+
+1. **English BPE tokens inside Czech words (`Whole word`):** Words such as `major`, `sever`, `moment`, or `program` match English tokens, tempting the model to pronounce them with English phonetics. Splitting them (e.g., `major → maj-or`) forces Czech syllable-by-syllable reading.
+2. **Inflected loanwords (`Word stem (inflections)` / `prefix`):** Unlike English, Czech attaches case endings (*laser, lasery, laseru, laserem, laserový…*), so `Whole word` alone would miss inflected forms. A **`prefix`** rule matches **only at the start of a word**, rewrites the stem, and **preserves the Czech ending**:
+   * Example: `laser → lejzr` (`prefix`) turns `laser → lejzr`, `lasery → lejzry`, and `laserovým → lejzrovým`, while leaving `blaser` (where `laser` is not at the start) untouched.
+   * Built-in `phaser → fejzr` works the same way (`phaserem → fejzrem`).
+3. **Czech word-final devoicing (`Regex`):** Bare Czech words ending in `-zd` (like `hvězd`, spoken *hvěst*) or `-žd` (`vražd`, spoken *vrašt*) almost always appear in training data with a vowel ending (*hvězda, hvězdách, hvězdech*). On bare final `-zd`, the model sometimes hallucinates a trailing vowel suffix (*"hvězdech"*). The built-in `-zd → -st` and `-žd → -št` rules fix only the word ending without altering inflected forms or uppercase acronyms (`ČEZD`).
+4. **Long ALLCAPS words (`{{lower}}`):** Prevents shouting/uppercase words from being spelled out letter-by-letter (`STANICE → stanice`) while keeping short acronyms (`USA`, `NATO`) intact.
+
+> [!TIP]
+> **Recommendation for English (`en_us` / `en_gb`) profiles:** Because ZONOS3-Mini's tokenizer is primarily trained on English, pronunciation errors in English are rare (and **Text normalization** for English only cleans quotes and whitespace). Note that while built-in Czech presets are scoped to `cs`, **any rule added manually via `+ Add` in the UI applies to all languages (`*`)**. If you added Czech phonetic rules (such as `Wi-Fi → wajfaj` or phonetic spellings of English names), it is best to **turn OFF `Custom pronunciation & replacement dictionary`** inside your English voice profiles so Czech rewrites don't distort English narration (keep it on only if you intentionally customize English fantasy/sci-fi names).
+
 ### Match Types (`+ Add`)
-* **`Whole word` (`word`)** — replaces standalone occurrences respecting word boundaries (e.g. `Wi-Fi` → `why-fy`), leaving substrings untouched.
-* **`Word stem (inflections)` (`prefix`)** — matches any word starting with the stem, catching inflected/declined forms automatically (e.g., `laser` → `lejzr` fixes *laser, lasery, laseru, laserem, laserový*).
+* **`Whole word` (`word`)** — replaces standalone occurrences respecting word boundaries (e.g., `Wi-Fi` → `why-fy`), leaving inflected forms and substrings untouched.
+* **`Word stem (inflections)` (`prefix`)** — replaces the matching prefix at the start of a word while keeping any trailing inflection/suffix intact (ideal for inflected Czech words and foreign stems).
 * **`Phrase` (`phrase`)** — replaces exact multi-word phrases or arbitrary substrings.
 * **`Regex` (`regex`)** — advanced Unicode regular expression. Every pattern is validated by a **ReDoS safety guard** before saving so unsafe nested quantifiers cannot freeze the browser.
 
-### Special Features & Built-In Rules
-* You can use **`{{lower}}`** in the replacement field to lowercase the matched word. The built-in ALLCAPS rule uses this so long shouting words (`STANICE` → `stanice`) are read naturally while short acronyms (`USA`, `NATO`) stay intact.
-* Built-in Czech rules also apply word-final devoicing for **`-zd` → `-st`** (`hvězd → hvěst`, `příjezd → příjest`) and **`-žd` → `-št`** (`vražd → vrašt`), without altering inflected forms (*hvězda, hvězdách, vraždy*).
-* Each row can be **enabled/disabled immediately with its checkbox** or deleted via **`✕`**.
-
-### Import & Export
+### Managing Rules, Import & Export
+* You can use **`{{lower}}`** in the replacement field to lowercase matched words; every rule can be **toggled immediately with its checkbox** or deleted via **`✕`**.
 * **`📤 Export JSON`** — downloads your dictionary as `dictionary.json` for backup or sharing between devices.
 * **`📥 Import JSON`** — controlled by the selector next to it:
   * **`Import: Merge`** — adds new entries and updates matching existing IDs/patterns.
@@ -362,6 +383,7 @@ Text becomes audio in your browser across five stages:
 |---|---|
 | **EPUB** | The standard e-book format (`.epub`). Under the hood it is a ZIP package containing chapters, table of contents, and cover art. |
 | **TTS (Text-to-Speech)** | AI technology that converts written text into spoken audio. |
+| **BPE tokenizer** | How the AI splits words into small subword pieces. Because its vocabulary is largely English-biased, less common Czech words can split awkwardly — which the custom pronunciation dictionary fixes. |
 | **WebGPU / GPU / VRAM** | Your device's graphics chip (**GPU**) and its high-speed memory (**VRAM**). **WebGPU** lets the browser run the speech AI directly on your own chip instead of sending data to a cloud server. |
 | **WebGPU OOM (Out of Memory)** | Your graphics memory ran full — usually when trying to load the main model and compute a brand-new voice recording at the exact same time on a tight-memory device. |
 | **PWA (Progressive Web App)** | A website you can "Add to Home Screen" so it launches like a native app and works offline once cached. |

@@ -51,6 +51,8 @@ const APP_VERSION = 'v0.1.26';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
+  './manual_cz.md',
+  './manual_en.md',
   './manifest.webmanifest',
   './sw.js',
   './presets/profiles.json',
@@ -1471,6 +1473,509 @@ async function renderLibraryModal() {
   }
 }
 
+// ------------------------------------------------------------------ Built-in Bilingual Manual Viewer
+const manualMarkdownCache = new Map();
+
+function getManualFilenameForLocale(locale = getUiLocale()) {
+  return String(locale || '').toLowerCase().startsWith('en') ? './manual_en.md' : './manual_cz.md';
+}
+
+function slugifyManualHeading(text) {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[`*_~]/g, '')
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/ /g, '-');
+}
+
+function isSafeManualHref(href) {
+  const s = String(href || '').trim();
+  if (!s) return false;
+  if (s.startsWith('#') || s.startsWith('./')) return true;
+  if (/^https?:\/\//i.test(s)) return true;
+  if (/^[A-Za-z0-9._/-]+(?:#[A-Za-z0-9._%-]+)?$/.test(s)) {
+    const colon = s.indexOf(':');
+    return colon === -1;
+  }
+  return false;
+}
+
+function parseMarkdownInlineTokens(text, allowLinks = true) {
+  const tokens = [];
+  const src = String(text || '');
+  let i = 0;
+
+  const pushText = (val) => {
+    if (!val) return;
+    const prev = tokens[tokens.length - 1];
+    if (prev && prev.type === 'text') prev.value += val;
+    else tokens.push({ type: 'text', value: val });
+  };
+
+  while (i < src.length) {
+    // Escaped punctuation
+    if (src[i] === '\\' && i + 1 < src.length) {
+      pushText(src[i + 1]);
+      i += 2;
+      continue;
+    }
+
+    // Inline code `...`
+    if (src[i] === '`') {
+      const end = src.indexOf('`', i + 1);
+      if (end > i) {
+        tokens.push({ type: 'code', value: src.slice(i + 1, end) });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // Literal <br> or <br/>
+    if (src.slice(i, i + 4).toLowerCase() === '<br>' || src.slice(i, i + 5).toLowerCase() === '<br/>') {
+      const len = src[i + 3] === '/' ? 5 : 4;
+      tokens.push({ type: 'br' });
+      i += len;
+      continue;
+    }
+
+    // Markdown link [label](href)
+    if (allowLinks && src[i] === '[') {
+      let bracketDepth = 1;
+      let j = i + 1;
+      while (j < src.length && bracketDepth > 0) {
+        if (src[j] === '\\' && j + 1 < src.length) {
+          j += 2;
+          continue;
+        }
+        if (src[j] === '[') bracketDepth += 1;
+        else if (src[j] === ']') bracketDepth -= 1;
+        j += 1;
+      }
+      if (bracketDepth === 0 && src[j] === '(') {
+        let parenDepth = 1;
+        let k = j + 1;
+        while (k < src.length && parenDepth > 0) {
+          if (src[k] === '\\' && k + 1 < src.length) {
+            k += 2;
+            continue;
+          }
+          if (src[k] === '(') parenDepth += 1;
+          else if (src[k] === ')') parenDepth -= 1;
+          k += 1;
+        }
+        if (parenDepth === 0) {
+          const label = src.slice(i + 1, j - 1);
+          const href = src.slice(j + 1, k - 1).trim();
+          tokens.push({
+            type: 'link',
+            href,
+            safe: isSafeManualHref(href),
+            children: parseMarkdownInlineTokens(label, false),
+          });
+          i = k;
+          continue;
+        }
+      }
+    }
+
+    // Bold **...**
+    if (src[i] === '*' && src[i + 1] === '*') {
+      const end = src.indexOf('**', i + 2);
+      if (end > i + 2) {
+        tokens.push({
+          type: 'strong',
+          children: parseMarkdownInlineTokens(src.slice(i + 2, end), allowLinks),
+        });
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // Italic *...*
+    if (src[i] === '*' && src[i + 1] !== '*' && src[i + 1] && !/\s/.test(src[i + 1])) {
+      let end = -1;
+      for (let k = i + 1; k < src.length; k++) {
+        if (src[k] === '\\' && k + 1 < src.length) {
+          k += 1;
+          continue;
+        }
+        if (src[k] === '*' && src[k - 1] !== '*' && src[k + 1] !== '*' && !/\s/.test(src[k - 1])) {
+          end = k;
+          break;
+        }
+      }
+      if (end > i + 1) {
+        tokens.push({
+          type: 'em',
+          children: parseMarkdownInlineTokens(src.slice(i + 1, end), allowLinks),
+        });
+        i = end + 1;
+        continue;
+      }
+    }
+
+    pushText(src[i]);
+    i += 1;
+  }
+
+  return tokens;
+}
+
+function splitMarkdownTableRow(line) {
+  let trimmed = String(line || '').trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  let inCode = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '\\' && i + 1 < trimmed.length) {
+      cur += trimmed[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === '`') inCode = !inCode;
+    if (ch === '|' && !inCode) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isMarkdownTableSeparator(line) {
+  const trimmed = String(line || '').trim();
+  return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(trimmed);
+}
+
+function parseMarkdownDocument(markdown) {
+  const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      blocks.push({ type: 'hr' });
+      i += 1;
+      continue;
+    }
+
+    // Fenced code block
+    if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim();
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push({ type: 'code', lang, text: codeLines.join('\n') });
+      continue;
+    }
+
+    // Heading h1..h4
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const text = hMatch[2].trim();
+      blocks.push({
+        type: 'heading',
+        level: hMatch[1].length,
+        text,
+        anchor: slugifyManualHeading(text),
+      });
+      i += 1;
+      continue;
+    }
+
+    // Blockquote or GitHub callout (> [!NOTE], > [!TIP], > [!IMPORTANT])
+    if (trimmed.startsWith('>')) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i += 1;
+      }
+      const alertMatch = quoteLines[0]?.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i);
+      if (alertMatch) {
+        blocks.push({
+          type: 'callout',
+          kind: alertMatch[1].toLowerCase(),
+          label: alertMatch[1].toUpperCase(),
+          lines: quoteLines.slice(1).filter((l) => l !== ''),
+        });
+      } else {
+        blocks.push({
+          type: 'blockquote',
+          lines: quoteLines.filter((l) => l !== ''),
+        });
+      }
+      continue;
+    }
+
+    // Table
+    if (trimmed.includes('|') && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) {
+      const headers = splitMarkdownTableRow(lines[i]);
+      i += 2;
+      const rows = [];
+      while (i < lines.length) {
+        const rowLine = lines[i].trim();
+        if (!rowLine || !rowLine.includes('|')) break;
+        rows.push(splitMarkdownTableRow(lines[i]));
+        i += 1;
+      }
+      blocks.push({ type: 'table', headers, rows });
+      continue;
+    }
+
+    // Unordered or ordered list (with indented child lists)
+    const listMatch = line.match(/^(\s*)(\*|-|\d+\.)\s+(.+)$/);
+    if (listMatch) {
+      const listType = /^\d+\.$/.test(listMatch[2]) ? 'ol' : 'ul';
+      const baseIndent = listMatch[1].length;
+      const items = [];
+      while (i < lines.length) {
+        const curLine = lines[i];
+        if (!curLine.trim()) {
+          i += 1;
+          break;
+        }
+        const m = curLine.match(/^(\s*)(\*|-|\d+\.)\s+(.+)$/);
+        if (m) {
+          const indent = m[1].length;
+          if (indent > baseIndent && items.length > 0) {
+            const childOrdered = /^\d+\.$/.test(m[2]) ? 'ol' : 'ul';
+            const lastItem = items[items.length - 1];
+            if (!lastItem.children || lastItem.childrenType !== childOrdered) {
+              lastItem.childrenType = childOrdered;
+              lastItem.children = [];
+            }
+            lastItem.children.push({ text: m[3].trim(), children: null });
+            i += 1;
+            continue;
+          }
+          const curOrdered = /^\d+\.$/.test(m[2]) ? 'ol' : 'ul';
+          if (indent < baseIndent || curOrdered !== listType) break;
+          items.push({ text: m[3].trim(), children: null });
+          i += 1;
+          continue;
+        }
+        // Continuation line belonging to the current list item (never swallow fenced code blocks)
+        if (curLine.startsWith('  ') && !curLine.trim().startsWith('```') && items.length > 0) {
+          items[items.length - 1].text += ` ${curLine.trim()}`;
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      blocks.push({ type: listType, items });
+      continue;
+    }
+
+    // Paragraph (stop before next block delimiter)
+    const pLines = [trimmed];
+    i += 1;
+    while (i < lines.length) {
+      const next = lines[i];
+      const nextTrim = next.trim();
+      if (
+        !nextTrim ||
+        nextTrim.startsWith('```') ||
+        nextTrim.startsWith('>') ||
+        /^(#{1,4})\s+/.test(nextTrim) ||
+        /^(-{3,}|\*{3,}|_{3,})$/.test(nextTrim) ||
+        /^(\s*)(\*|-|\d+\.)\s+/.test(next)
+      ) {
+        break;
+      }
+      pLines.push(nextTrim);
+      i += 1;
+    }
+    blocks.push({ type: 'paragraph', text: pLines.join(' ') });
+  }
+
+  return blocks;
+}
+
+function appendManualInlineNodes(parentEl, tokens, containerEl) {
+  for (const tok of tokens) {
+    if (tok.type === 'text') {
+      parentEl.appendChild(document.createTextNode(tok.value));
+    } else if (tok.type === 'code') {
+      const codeEl = document.createElement('code');
+      codeEl.textContent = tok.value;
+      parentEl.appendChild(codeEl);
+    } else if (tok.type === 'br') {
+      parentEl.appendChild(document.createElement('br'));
+    } else if (tok.type === 'strong') {
+      const strongEl = document.createElement('strong');
+      appendManualInlineNodes(strongEl, tok.children || [], containerEl);
+      parentEl.appendChild(strongEl);
+    } else if (tok.type === 'em') {
+      const emEl = document.createElement('em');
+      appendManualInlineNodes(emEl, tok.children || [], containerEl);
+      parentEl.appendChild(emEl);
+    } else if (tok.type === 'link') {
+      if (!tok.safe) {
+        appendManualInlineNodes(parentEl, tok.children || [], containerEl);
+        continue;
+      }
+      const aEl = document.createElement('a');
+      aEl.href = tok.href;
+      if (tok.href.startsWith('#')) {
+        const targetAnchor = tok.href.slice(1);
+        aEl.addEventListener('click', (e) => {
+          e.preventDefault();
+          const headings = containerEl?.querySelectorAll('[data-manual-anchor]') || [];
+          for (const h of headings) {
+            if (h.dataset.manualAnchor === targetAnchor) {
+              h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              break;
+            }
+          }
+        });
+      } else if (/^https?:\/\//i.test(tok.href)) {
+        aEl.target = '_blank';
+        aEl.rel = 'noopener noreferrer';
+      }
+      appendManualInlineNodes(aEl, tok.children || [], containerEl);
+      parentEl.appendChild(aEl);
+    }
+  }
+}
+
+function renderManualListNode(listType, items, containerEl) {
+  const listEl = document.createElement(listType);
+  for (const item of items) {
+    const liEl = document.createElement('li');
+    appendManualInlineNodes(liEl, parseMarkdownInlineTokens(item.text), containerEl);
+    if (item.children?.length) {
+      liEl.appendChild(renderManualListNode(item.childrenType || 'ul', item.children, containerEl));
+    }
+    listEl.appendChild(liEl);
+  }
+  return listEl;
+}
+
+function renderManualMarkdown(containerEl, markdown) {
+  if (!containerEl) return;
+  containerEl.textContent = '';
+  const blocks = parseMarkdownDocument(markdown);
+
+  for (const block of blocks) {
+    if (block.type === 'heading') {
+      const tag = `h${Math.max(1, Math.min(4, block.level))}`;
+      const el = document.createElement(tag);
+      el.dataset.manualAnchor = block.anchor;
+      appendManualInlineNodes(el, parseMarkdownInlineTokens(block.text), containerEl);
+      containerEl.appendChild(el);
+    } else if (block.type === 'hr') {
+      containerEl.appendChild(document.createElement('hr'));
+    } else if (block.type === 'code') {
+      const preEl = document.createElement('pre');
+      const codeEl = document.createElement('code');
+      codeEl.textContent = block.text;
+      preEl.appendChild(codeEl);
+      containerEl.appendChild(preEl);
+    } else if (block.type === 'blockquote' || block.type === 'callout') {
+      const boxEl = document.createElement('div');
+      boxEl.className =
+        block.type === 'callout' ? `manual-callout manual-callout-${block.kind}` : 'manual-blockquote';
+      if (block.type === 'callout') {
+        const titleEl = document.createElement('div');
+        titleEl.className = 'manual-callout-title';
+        titleEl.textContent = block.label;
+        boxEl.appendChild(titleEl);
+      }
+      for (const ln of block.lines) {
+        const pEl = document.createElement('p');
+        appendManualInlineNodes(pEl, parseMarkdownInlineTokens(ln), containerEl);
+        boxEl.appendChild(pEl);
+      }
+      containerEl.appendChild(boxEl);
+    } else if (block.type === 'table') {
+      const wrapEl = document.createElement('div');
+      wrapEl.className = 'manual-table-wrap';
+      const tableEl = document.createElement('table');
+      tableEl.className = 'manual-table';
+      const theadEl = document.createElement('thead');
+      const headRowEl = document.createElement('tr');
+      for (const cell of block.headers) {
+        const thEl = document.createElement('th');
+        appendManualInlineNodes(thEl, parseMarkdownInlineTokens(cell), containerEl);
+        headRowEl.appendChild(thEl);
+      }
+      theadEl.appendChild(headRowEl);
+      tableEl.appendChild(theadEl);
+
+      const tbodyEl = document.createElement('tbody');
+      for (const row of block.rows) {
+        const trEl = document.createElement('tr');
+        for (const cell of row) {
+          const tdEl = document.createElement('td');
+          appendManualInlineNodes(tdEl, parseMarkdownInlineTokens(cell), containerEl);
+          trEl.appendChild(tdEl);
+        }
+        tbodyEl.appendChild(trEl);
+      }
+      tableEl.appendChild(tbodyEl);
+      wrapEl.appendChild(tableEl);
+      containerEl.appendChild(wrapEl);
+    } else if (block.type === 'ul' || block.type === 'ol') {
+      containerEl.appendChild(renderManualListNode(block.type, block.items, containerEl));
+    } else if (block.type === 'paragraph') {
+      const pEl = document.createElement('p');
+      appendManualInlineNodes(pEl, parseMarkdownInlineTokens(block.text), containerEl);
+      containerEl.appendChild(pEl);
+    }
+  }
+}
+
+async function renderManualModal(langCode = getUiLocale()) {
+  const locale = String(langCode || '').toLowerCase().startsWith('en') ? 'en' : 'cs';
+  const langSelect = $('#manual-lang-select');
+  if (langSelect) langSelect.value = locale;
+
+  const container = $('#manual-content');
+  if (!container) return;
+
+  const filename = getManualFilenameForLocale(locale);
+  if (!manualMarkdownCache.has(filename)) {
+    const loadingEl = document.createElement('p');
+    loadingEl.className = 'muted';
+    loadingEl.textContent = t('manual.loading');
+    container.textContent = '';
+    container.appendChild(loadingEl);
+    try {
+      const res = await fetch(filename);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      manualMarkdownCache.set(filename, await res.text());
+    } catch (err) {
+      const errEl = document.createElement('p');
+      errEl.textContent = `${t('manual.loadFailed')} (${err?.message || filename})`;
+      container.textContent = '';
+      container.appendChild(errEl);
+      return;
+    }
+  }
+
+  renderManualMarkdown(container, manualMarkdownCache.get(filename));
+  container.scrollTop = 0;
+}
+
 // ------------------------------------------------------------------ Event Wiring & Initialization
 async function handleEpubFile(file) {
   if (!file) return;
@@ -1552,6 +2057,9 @@ async function applyUiLanguage(langCode, { persist = true, refreshStats = true }
 
   if ($('#dialog-library')?.open) {
     await renderLibraryModal();
+  }
+  if ($('#dialog-manual')?.open) {
+    await renderManualModal(locale);
   }
   if (refreshStats) {
     await refreshModelModalStats();
@@ -1949,6 +2457,12 @@ async function init() {
     }
   });
   bindDialog($('#dialog-library'), $('#btn-open-library'), $('#btn-close-dialog-library'), renderLibraryModal);
+  bindDialog($('#dialog-manual'), $('#btn-open-manual'), $('#btn-close-dialog-manual'), () =>
+    renderManualModal(getUiLocale())
+  );
+  $('#manual-lang-select').addEventListener('change', (e) => {
+    renderManualModal(e.target.value);
+  });
 
   // ---- Model Modal Actions ----
   $('#model-mode-select').addEventListener('change', async (e) => {

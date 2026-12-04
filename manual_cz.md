@@ -65,6 +65,18 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
 | **localStorage** | `uiLocale` | Jazyk uživatelského rozhraní (`cs` / `en`) | Okamžité načtení jazyka při startu. |
 
+### Kde a jak co smazat (přehled na jednom místě)
+
+| Co chcete smazat / obnovit | Kde kliknout | Co přesně se smaže | Co zůstane zachováno |
+|---|---|---|---|
+| **Vygenerovanou audio cache všech knih** | **`📚 Knihovna`** → `🧹 Vyčistit vygenerovanou audio cache bloků` | Všechny uložené MP3 úseky v `audio_cache` (uvolní až 1 GiB) | Nahrané knihy `.epub`, rozečtená pozice, profily, slovník i stažený WebGPU model (~1 GB) |
+| **Jednu konkrétní knihu** | **`📚 Knihovna`** → `Smazat` u dané knihy | Soubor knihy, její rozečtená pozice i její vygenerované MP3 bloky | Ostatní knihy, profily, slovník i WebGPU model |
+| **Stažený WebGPU model (~1 GB)** | **`WebGPU: ...`** → `🗑 Vymazat model z diskové cache` | Váhy modelu i enkodéry v Cache Storage (`zonos3-web-models-*`) | Nahrané knihy, pozice, profily, slovník i MP3 audio cache |
+| **Starou verzi aplikace (shell cache)** | **Pull-to-Refresh** (potáhnutí prstem dolů na horním okraji) | Dočasná cache souborů aplikace (`epub-zonos-shell-*`) a obnoví se nejnovější verze | Stažený model (~1 GB), knihy, profily, slovník i MP3 audio cache |
+| **Předpočítaný hlas v jednom profilu** | **`🎙 Hlasy`** → `✕ Smazat předpočítaný hlas` | Uložený 192D embedding a referenční kódy v daném profilu | Ostatní nastavení profilu i celý zbytek dat |
+| **Obnovit profily a slovník na výchozí stav** | **`🎙 Hlasy`** → `↺ Obnovit výchozí z projektu` | Smaže vaše úpravy profilů i slovníku a obnoví výchozí presety | Nahrané knihy, rozečtené pozice i stažený WebGPU model |
+| **Úplně všechno (tovární reset)** | Nastavení prohlížeče (*Vymazat data webu*) | Veškerá data webu (IndexedDB, Cache Storage, OPFS, localStorage) | — |
+
 ---
 
 ## 3. Rozhraní čtečky, knihovna a vzhled
@@ -285,20 +297,29 @@ Posuvníky stylu mění projev hlasu bez nutnosti shánět novou nahrávku. Tla�
 
 ## 7. Uživatelský slovník výslovnosti
 
-Nachází se ve spodní části okna **`🎙 Hlasy`**. Slouží k opravě zkratek, cizích jmen, anglicismů nebo slov s obtížným koncem dříve, než se pošlou do hlasového modelu.
+Nachází se ve spodní části okna **`🎙 Hlasy`**. Slouží k opravě zkratek, cizích jmen, anglicismů nebo slov s obtížnou koncovkou dříve, než se pošlou do hlasového modelu.
+
+### Proč je slovník důležitý hlavně v češtině (a jak funguje v modelu)
+Model **ZONOS3-Mini** nepoužívá externí český fonetický slovník (nečte slova podle hláskové abecedy jako klasické hlasové syntezátory), ale **vícejazyčný 8 192-tokenový BPE tokenizér**, ve kterém převažuje angličtina. Z toho v češtině vznikají čtyři typické situace, které slovník přímo řeší:
+
+1. **Anglické tokeny schované v českých slovech (`Celé slovo`):** Slova jako `major`, `sever`, `moment` nebo `program` existují v tokenizéru modelu jako jeden anglický kousek — model je pak může přečíst anglicky (*„mejdžr“*, *„moument“*). Přepis s pomlčkou (např. `major → maj-or`) rozbije anglický token na dvě české slabiky a model je hned přečte správně česky.
+2. **Přejatá slova se skloňováním (`Kořen slova (pády)` / `prefix`):** V češtině nestačí nahradit jen základní tvar slovem `Celé slovo`, protože se mění pádové koncovky (*laser, lasery, laseru, laserem, laserový, laserovým…*). Pravidlo typu **`Kořen slova (pády)` (`prefix`)** hledá **pouze na začátku slova** (nikoli uprostřed), přepíše samotný kmen a **ponechá původní českou koncovku**:
+   * Příklad: `laser → lejzr` (`prefix`) přepíše `laser → lejzr`, `lasery → lejzry`, `laserovým → lejzrovým`, ale slovo `blaser` (kde je `laser` až uprostřed) zůstane beze změny.
+   * Stejně funguje např. `phaser → fejzr` (`phaserem → fejzrem`) nebo libovolná cizí jména a zkratky s českými příponami.
+3. **Spodoba znělosti na konci slova (`Regex`):** Čeština ztrácí znělost na konci slova (`hvězd` se čte *hvěst*, `příjezd` jako *příjest*). Protože model zná z tréninku kombinaci písmen `z + d` téměř vždy jen s následující samohláskou (*hvězda, hvězdě, hvězdách, hvězdech*), občas na holém konci slova koncovku sám „domyslí“ (*„hvězdech“*). Výchozí regex pravidla `-zd → -st` a `-žd → -št` přepíšou jen konec slova, zatímco skloňované tvary (*hvězda, hvězdách, vraždy*) ani zkratky (`ČEZD`) nezmění.
+4. **Dlouhá slova psaná velkými písmeny (`{{lower}}`):** Model má sklon dlouhá slova velkými písmeny hláskovat. Pravidlo s `{{lower}}` převede např. `STANICE → stanice`, zatímco krátké zkratky (`USA`, `NATO`) zůstanou nedotčené.
+
+> [!TIP]
+> **Doporučení pro anglické profily (`en_us` / `en_gb`):** Pro čistou angličtinu je potřeba oprav výslovnosti zanedbatelná a samotná **Normalizace textu** v angličtině jen čistí uvozovky a mezery. Důležité je, že **každé pravidlo přidané ručně přes `+ Přidat` v aplikaci platí pro všechny jazyky (`*`)**. Pokud máte ve slovníku české fonetické přepisy (např. `Wi-Fi → wajfaj` nebo počeštěné čtení jmen), u anglického profilu přepínač **`Uživatelský slovník výslovnosti`** raději **vypněte**, aby vám české náhrady nekazily anglickou výslovnost (nechte jej zapnutý jen tehdy, když opravdu potřebujete vlastní výslovnost smyšlených jmen v anglické knize).
 
 ### Typy shody při přidávání pravidla (`+ Přidat`)
-* **`Celé slovo` (`word`)** — nahradí pouze samostatně stojící slovo (např. `Wi-Fi` → `wajfaj`), nezmění slovo uvnitř delšího slova.
-* **`Kořen slova (pády)` (`prefix`)** — nahradí slovo začínající daným kmenem včetně českých pádových koncovek (např. `laser` → `lejzr` automaticky opraví *laser, lasery, laseru, laserem, laserový*).
+* **`Celé slovo` (`word`)** — nahradí pouze samostatně stojící slovo (např. `Wi-Fi` → `wajfaj`), nezmění tvar s jinou koncovkou ani podřetězec uvnitř slova.
+* **`Kořen slova (pády)` (`prefix`)** — nahradí začátek každého slova začínajícího daným kmenem a zachová původní českou koncovku (ideální pro cizí podstatná a přídavná jména).
 * **`Fráze` (`phrase`)** — nahradí přesnou víceslovnou frázi nebo libovolný úsek textu.
 * **`Regex` (`regex`)** — pokročilé vzorové pravidlo (regulární výraz). Každý vzor před uložením projde **bezpečnostní kontrolou proti ReDoS**, aby nevhodný výraz nezpůsobil zaseknutí prohlížeče.
 
-### Speciální možnosti a výchozí česká pravidla
-* V náhradě lze použít značku **`{{lower}}`**, která převede nalezené slovo na malá písmena. Tak funguje výchozí pravidlo pro dlouhá slova psaná velkými písmeny (`STANICE` → `stanice`, zatímco krátké zkratky jako `USA` nebo `NATO` zůstanou nedotčené).
-* Součástí výchozího českého slovníku jsou i fonetická pravidla pro znělé koncovky **`-zd` → `-st`** (`hvězd → hvěst`, `příjezd → příjest`, `hnízd → hníst`, `brzd → brst`) a **`-žd` → `-št`** (`vražd → vrašt`), aniž by měnila tvary s koncovkami (*hvězda, hvězdách, vraždy*).
-* Každé pravidlo v seznamu můžete **zaškrtávátkem okamžitě zapnout/vypnout** nebo tlačítkem **`✕`** smazat.
-
-### Import a export slovníku
+### Správa pravidel, import a export slovníku
+* V náhradě lze použít značku **`{{lower}}`** pro převod shody na malá písmena; každé pravidlo lze kdykoli **zaškrtávátkem zapnout/vypnout** nebo tlačítkem **`✕`** smazat.
 * **`📤 Export JSON`** — stáhne celý slovník jako soubor `dictionary.json` (záloha nebo sdílení mezi zařízeními).
 * **`📥 Import JSON`** — podle volby vedle tlačítka:
   * **`Import: Sloučit`** — přidá nová pravidla a existující se stejným ID nebo stejným vzorem aktualizuje.
@@ -362,6 +383,7 @@ Přeměna textu na zvuk v prohlížeči probíhá v těchto pěti krocích:
 |---|---|
 | **EPUB** | Nejrozšířenější formát elektronických knih (`.epub`). V podstatě jde o ZIP balíček s textem kapitol, obsahem a obálkou. |
 | **TTS (Text-to-Speech)** | Převod psaného textu na mluvené slovo pomocí umělé inteligence. |
+| **BPE tokenizér** | Způsob, jakým model rozděluje slova na krátké kousky (slabiky nebo části slov). Protože je trénovaný hlavně na angličtině, méně obvyklá česká slova někdy rozseká nevhodně — a právě tomu pomáhá uživatelský slovník. |
 | **WebGPU / GPU / VRAM** | **GPU** je grafický čip v počítači nebo mobilu (stejný, který kreslí hry). **VRAM** je jeho vlastní rychlá paměť. **WebGPU** umožňuje webové stránce tento čip bezpečně využít přímo z prohlížeče, takže hlas vzniká u vás doma a ne na cizím serveru. |
 | **WebGPU OOM (Out of Memory)** | „Došla paměť grafického čipu.“ Stává se hlavně u slabších zařízení, když se snažíte najednou držet v paměti velký hlasový model a ještě převádět novou hlasovou nahrávku. |
 | **PWA (Progressive Web App)** | Webová stránka, kterou si můžete na mobilu nebo počítači „přidat na plochu“, pak vypadá i chová se jako běžná nainstalovaná aplikace a po prvním stažení dat funguje i bez internetu. |

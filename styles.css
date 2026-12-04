@@ -908,6 +908,170 @@ body {
   gap: 0.4rem;
 }
 
+/* ---------------- Built-in Bilingual Manual Modal ---------------- */
+.app-dialog.dialog-manual {
+  width: min(920px, 95vw);
+}
+.manual-dialog-inner {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  max-height: 88dvh;
+}
+.manual-dialog-header {
+  padding: 1rem 1.35rem;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.manual-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.manual-content {
+  padding: 1.15rem 1.4rem 1.6rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 0.94rem;
+  line-height: 1.62;
+}
+.manual-content > :first-child {
+  margin-top: 0;
+}
+.manual-content h1,
+.manual-content h2,
+.manual-content h3,
+.manual-content h4 {
+  color: var(--text);
+  line-height: 1.28;
+  scroll-margin-top: 0.75rem;
+}
+.manual-content h1 {
+  font-size: 1.35rem;
+  margin: 0 0 0.8rem;
+}
+.manual-content h2 {
+  font-size: 1.14rem;
+  margin: 1.6rem 0 0.65rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border);
+}
+.manual-content h3 {
+  font-size: 1rem;
+  margin: 1.2rem 0 0.45rem;
+}
+.manual-content h4 {
+  font-size: 0.93rem;
+  margin: 1rem 0 0.4rem;
+  color: var(--accent);
+}
+.manual-content p {
+  margin: 0.55rem 0;
+}
+.manual-content ul,
+.manual-content ol {
+  margin: 0.45rem 0 0.75rem;
+  padding-left: 1.35rem;
+}
+.manual-content li {
+  margin: 0.28rem 0;
+}
+.manual-content li > ul,
+.manual-content li > ol {
+  margin: 0.25rem 0 0.35rem;
+}
+.manual-content hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.25rem 0;
+}
+.manual-content a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.manual-content code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 0.08em 0.35em;
+  border-radius: 5px;
+}
+.manual-content pre {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 0.95rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+.manual-content pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 0.84rem;
+}
+.manual-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.75rem 0 1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-elev);
+}
+.manual-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  text-align: left;
+}
+.manual-table th,
+.manual-table td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.manual-table thead th {
+  background: var(--surface);
+  font-weight: 650;
+}
+.manual-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.manual-blockquote,
+.manual-callout {
+  margin: 0.8rem 0;
+  padding: 0.7rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  background: var(--surface);
+}
+.manual-callout-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.3rem;
+  color: var(--accent);
+}
+.manual-callout-tip {
+  border-left-color: var(--ok);
+}
+.manual-callout-tip .manual-callout-title {
+  color: var(--ok);
+}
+.manual-callout-important {
+  border-left-color: var(--warn);
+}
+.manual-callout-important .manual-callout-title {
+  color: var(--warn);
+}
+
 /* ---------------- Toasts ---------------- */
 .toast-container {
   position: fixed;

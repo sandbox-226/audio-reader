@@ -22,6 +22,8 @@ export const TRANSLATIONS = {
     'topbar.libraryTitle': 'Uložené knihy v prohlížeči',
     'topbar.profiles': '🎙 Hlasy',
     'topbar.profilesTitle': 'Profily hlasu a slovník',
+    'topbar.manual': '📖 Manuál',
+    'topbar.manualTitle': 'Podrobný manuál a slovníček pojmů',
     'topbar.modelTitle': 'Nastavení WebGPU modelu a diskové cache',
     'topbar.typoAria': 'Vzhled čtečky',
     'topbar.fontDecTitle': 'Zmenšit písmo',
@@ -389,6 +391,12 @@ export const TRANSLATIONS = {
     'ptr.release': 'Pusťte pro načtení aktuální verze',
     'ptr.refreshing': 'Načítám aktuální verzi…',
     'ptr.offlineError': 'Nepodařilo se načíst novou verzi — zkontrolujte připojení.',
+
+    // Manual Dialog
+    'manual.title': 'Manuál k webové čtečce',
+    'manual.langAria': 'Jazyk manuálu',
+    'manual.loading': 'Načítám manuál…',
+    'manual.loadFailed': 'Nepodařilo se načíst soubor manuálu.',
   },
 
   en: {
@@ -405,6 +413,8 @@ export const TRANSLATIONS = {
     'topbar.libraryTitle': 'Books saved in browser',
     'topbar.profiles': '🎙 Voices',
     'topbar.profilesTitle': 'Voice profiles & pronunciation dictionary',
+    'topbar.manual': '📖 Manual',
+    'topbar.manualTitle': 'Detailed user manual & glossary',
     'topbar.modelTitle': 'WebGPU model & disk cache settings',
     'topbar.typoAria': 'Reader appearance',
     'topbar.fontDecTitle': 'Decrease font size',
@@ -772,6 +782,12 @@ export const TRANSLATIONS = {
     'ptr.release': 'Release to load latest version',
     'ptr.refreshing': 'Loading latest version…',
     'ptr.offlineError': 'Could not load the latest version — check your connection.',
+
+    // Manual Dialog
+    'manual.title': 'Web Reader User Manual',
+    'manual.langAria': 'Manual language',
+    'manual.loading': 'Loading manual…',
+    'manual.loadFailed': 'Could not load the manual file.',
   },
 };
 
