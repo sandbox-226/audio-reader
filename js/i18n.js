@@ -45,11 +45,11 @@ export const TRANSLATIONS = {
       'Otevřete libovolnou knihu <code>.epub</code> přímo v prohlížeči (100% lokálně, připraveno pro GitHub Pages). Model <strong>ZONOS3-Mini</strong> se při prvním načtení uloží do diskové cache prohlížeče a používá hlasové profily i slovník z vašeho projektu.',
     'empty.uploadBtn': '📂 Vybrat soubor .epub',
     'empty.demoBtn': '📖 Otevřít ukázkovou kapitolu',
-    'empty.iosTipTitle': 'Tip pro iPhone / iPad (přehrávání při zamknuté obrazovce):',
+    'empty.iosTipTitle': 'Tip pro mobil (iPhone / iPad / Android — přehrávání při zamknuté obrazovce):',
     'empty.iosTip1Html':
-      'Přidejte si stránku přes <em>Sdílet → Přidat na plochu</em> pro plnohodnotný režim aplikace.',
+      'Přidejte si stránku na plochu (iOS: <em>Sdílet → Přidat na plochu</em>, Android Chrome: <em>Nabídka ⋮ → Nainstalovat aplikaci</em>) pro plnohodnotný režim aplikace.',
     'empty.iosTip2Html':
-      'Před zamknutím obrazovky můžete na liště přehrávače klepnout na <strong>📱 Přednačíst kapitolu</strong> — celá kapitola se vyrenderuje na WebGPU dopředu do paměti, takže po zamknutí telefonu hraje plynule i s přepínači na uzamčené obrazovce a AirPodech.',
+      'Před zamknutím obrazovky klepněte na liště přehrávače na <strong>📱 Přednačíst kapitolu</strong> — celá kapitola se uloží dopředu jako MP3 do paměti, takže po zamknutí telefonu hraje plynule i s ovládáním na uzamčené obrazovce a přes sluchátka.',
 
     // Reader Chapter
     'reader.kickerDefault': 'Kapitola 1',
@@ -73,13 +73,13 @@ export const TRANSLATIONS = {
     'player.synthBadge': 'Syntéza bloku {current}/{total}…',
     'player.profileAria': 'Hlasový profil',
     'player.rateAria': 'Rychlost přehrávání',
-    'player.prebufferBtn': '📱 Přednačíst kapitolu (iOS zámek)',
+    'player.prebufferBtn': '📱 Přednačíst kapitolu (zámek)',
     'player.prebufferTitle':
-      'Vygeneruje celou kapitolu dopředu do IndexedDB pro nerušený poslech se zamknutou obrazovkou na iOS',
+      'Vygeneruje celou kapitolu dopředu jako MP3 do IndexedDB pro nerušený poslech se zamknutou obrazovkou (iOS i Android)',
     'player.prebufferProgress': '⏹ Zastavit přednačítání ({done}/{total})',
     'player.prebufferReady': '✓ Kapitola připravena pro uzamčenou obrazovku',
     'player.prebufferToastReady':
-      'Celá kapitola je v cache — můžete zamknout obrazovku iPhonu/iPadu a nerušeně poslouchat!',
+      'Celá kapitola je v cache — můžete zamknout obrazovku telefonu a nerušeně poslouchat!',
     'player.prebufferFailed': 'Přednačtení kapitoly selhalo.',
     'player.exportMp3Btn': '⬇ MP3 kapitola',
     'player.exportMp3Title': 'Vygeneruje a stáhne aktuální kapitolu jako MP3 soubor (nízká spotřeba RAM přes OPFS)',
@@ -173,7 +173,7 @@ export const TRANSLATIONS = {
       'Jednorázově spočítá 192D hlasový embedding (~1 kB) v izolovaném GPU kontextu a hned uvolní VRAM',
     'profiles.precomputeRefBtn': '🎯 Předpočítat referenci',
     'profiles.precomputeRefTitle':
-      'Jednorázově spočítá referenční kódy (~15 kB) pro přenos na iPhone bez 2,8 GB enkodéru',
+      'Jednorázově spočítá referenční kódy (~15 kB) pro přenos na mobil (iOS/Android) bez 2,8 GB enkodéru',
     'profiles.clearPreBtn': '✕ Smazat předpočítaný hlas',
     'profiles.clearPreTitle': 'Odstraní uložený předpočítaný embedding a referenční kódy',
     'profiles.temperatureLabel': 'Teplota',
@@ -428,11 +428,11 @@ export const TRANSLATIONS = {
       'Open any <code>.epub</code> book directly in your browser (100% locally, ready for GitHub Pages). The <strong>ZONOS3-Mini</strong> model is stored in your browser disk cache on first load and uses the voice profiles and dictionary from your project.',
     'empty.uploadBtn': '📂 Choose .epub file',
     'empty.demoBtn': '📖 Open sample chapter',
-    'empty.iosTipTitle': 'Tip for iPhone / iPad (locked-screen playback):',
+    'empty.iosTipTitle': 'Mobile tip (iPhone / iPad / Android — locked-screen playback):',
     'empty.iosTip1Html':
-      'Add this page via <em>Share → Add to Home Screen</em> for a full standalone app experience.',
+      'Install to your Home Screen (iOS: <em>Share → Add to Home Screen</em>, Android Chrome: <em>Menu ⋮ → Install app</em>) for a full-screen app experience.',
     'empty.iosTip2Html':
-      'Before locking your screen, tap <strong>📱 Prebuffer chapter</strong> on the player bar — the entire chapter is rendered on WebGPU into memory ahead of time so playback continues smoothly with Lock Screen and AirPods controls.',
+      'Before locking the screen, tap <strong>📱 Prebuffer chapter</strong> on the player bar — the entire chapter is cached ahead as MP3 so locked-screen and headphone playback continues smoothly.',
 
     // Reader Chapter
     'reader.kickerDefault': 'Chapter 1',
@@ -456,13 +456,13 @@ export const TRANSLATIONS = {
     'player.synthBadge': 'Synthesizing chunk {current}/{total}…',
     'player.profileAria': 'Voice profile',
     'player.rateAria': 'Playback speed',
-    'player.prebufferBtn': '📱 Prebuffer chapter (iOS lock)',
+    'player.prebufferBtn': '📱 Prebuffer chapter (lock)',
     'player.prebufferTitle':
-      'Renders the entire chapter ahead into IndexedDB for uninterrupted iOS locked-screen listening',
+      'Renders the entire chapter ahead as MP3 into IndexedDB for uninterrupted locked-screen listening (iOS & Android)',
     'player.prebufferProgress': '⏹ Stop prebuffering ({done}/{total})',
     'player.prebufferReady': '✓ Chapter ready for lock screen',
     'player.prebufferToastReady':
-      'Entire chapter is cached — you can lock your iPhone/iPad screen and listen uninterrupted!',
+      'Entire chapter is cached — you can lock your phone screen and listen uninterrupted!',
     'player.prebufferFailed': 'Chapter prebuffering failed.',
     'player.exportMp3Btn': '⬇ Chapter MP3',
     'player.exportMp3Title': 'Generates and downloads the current chapter as an MP3 file (low-RAM OPFS streaming)',
@@ -556,7 +556,7 @@ export const TRANSLATIONS = {
       'Computes a 192D speaker embedding (~1 KB) once in an isolated GPU context and immediately frees VRAM',
     'profiles.precomputeRefBtn': '🎯 Precompute reference',
     'profiles.precomputeRefTitle':
-      'Computes reference codes (~15 KB) once for transfer to iPhone without the 2.8 GB encoder',
+      'Computes reference codes (~15 KB) once for transfer to mobile (iOS/Android) without the 2.8 GB encoder',
     'profiles.clearPreBtn': '✕ Clear precomputed voice',
     'profiles.clearPreTitle': 'Removes saved precomputed embedding and reference codes',
     'profiles.temperatureLabel': 'Temperature',

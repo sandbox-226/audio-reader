@@ -28,7 +28,7 @@
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol" data-i18n="topbar.toc" data-i18n-title="topbar.tocTitle">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
-      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.24</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">v0.1.25</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm" data-i18n="topbar.openEpub">📂 Otevřít EPUB</button>
@@ -81,10 +81,10 @@
           <button type="button" id="btn-load-demo-book" class="btn secondary" data-i18n="empty.demoBtn">📖 Otevřít ukázkovou kapitolu</button>
         </div>
         <div class="ios-tip-box">
-          <strong data-i18n="empty.iosTipTitle">Tip pro iPhone / iPad (přehrávání při zamknuté obrazovce):</strong>
+          <strong data-i18n="empty.iosTipTitle">Tip pro mobil (iPhone / iPad / Android — přehrávání při zamknuté obrazovce):</strong>
           <ul>
-            <li data-i18n-html="empty.iosTip1Html">Přidejte si stránku přes <em>Sdílet → Přidat na plochu</em> pro plnohodnotný režim aplikace.</li>
-            <li data-i18n-html="empty.iosTip2Html">Před zamknutím obrazovky můžete na liště přehrávače klepnout na <strong>📱 Přednačíst kapitolu</strong> — celá kapitola se vyrenderuje na WebGPU dopředu do paměti, takže po zamknutí telefonu hraje plynule i s přepínači na uzamčené obrazovce a AirPodech.</li>
+            <li data-i18n-html="empty.iosTip1Html">Přidejte si stránku na plochu (iOS: <em>Sdílet → Přidat na plochu</em>, Android Chrome: <em>Nabídka ⋮ → Nainstalovat aplikaci</em>) pro plnohodnotný režim aplikace.</li>
+            <li data-i18n-html="empty.iosTip2Html">Před zamknutím obrazovky klepněte na liště přehrávače na <strong>📱 Přednačíst kapitolu</strong> — celá kapitola se uloží dopředu jako MP3 do paměti, takže po zamknutí telefonu hraje plynule i s ovládáním na uzamčené obrazovce a přes sluchátka.</li>
           </ul>
         </div>
       </div>
@@ -133,8 +133,8 @@
         <option value="1.25">1,25×</option>
         <option value="1.5">1,5×</option>
       </select>
-      <button type="button" id="btn-prebuffer-ios" class="btn secondary btn-sm" title="Vygeneruje celou kapitolu dopředu do IndexedDB pro nerušený poslech se zamknutou obrazovkou na iOS" data-i18n="player.prebufferBtn" data-i18n-title="player.prebufferTitle">
-        📱 Přednačíst kapitolu (iOS zámek)
+      <button type="button" id="btn-prebuffer-ios" class="btn secondary btn-sm" title="Vygeneruje celou kapitolu dopředu jako MP3 do IndexedDB pro nerušený poslech se zamknutou obrazovkou (iOS i Android)" data-i18n="player.prebufferBtn" data-i18n-title="player.prebufferTitle">
+        📱 Přednačíst kapitolu (zámek)
       </button>
       <button type="button" id="btn-export-chapter-mp3" class="btn ghost btn-sm" title="Vygeneruje a stáhne aktuální kapitolu jako MP3 soubor (nízká spotřeba RAM přes OPFS)" data-i18n="player.exportMp3Btn" data-i18n-title="player.exportMp3Title">
         ⬇ MP3 kapitola
@@ -270,7 +270,7 @@
           <span id="pf-ref-status" class="muted small"></span>
           <div class="precompute-actions">
             <button type="button" id="btn-precompute-embedding" class="btn secondary btn-xs" title="Jednorázově spočítá 192D hlasový embedding (~1 kB) v izolovaném GPU kontextu a hned uvolní VRAM" data-i18n="profiles.precomputeEmbBtn" data-i18n-title="profiles.precomputeEmbTitle">⚡ Předpočítat embedding</button>
-            <button type="button" id="btn-precompute-reference" class="btn ghost btn-xs" title="Jednorázově spočítá referenční kódy (~15 kB) pro přenos na iPhone bez 2,8 GB enkodéru" data-i18n="profiles.precomputeRefBtn" data-i18n-title="profiles.precomputeRefTitle">🎯 Předpočítat referenci</button>
+            <button type="button" id="btn-precompute-reference" class="btn ghost btn-xs" title="Jednorázově spočítá referenční kódy (~15 kB) pro přenos na mobil (iOS/Android) bez 2,8 GB enkodéru" data-i18n="profiles.precomputeRefBtn" data-i18n-title="profiles.precomputeRefTitle">🎯 Předpočítat referenci</button>
             <button type="button" id="btn-clear-precomputed" class="btn ghost btn-xs" title="Odstraní uložený předpočítaný embedding a referenční kódy" data-i18n="profiles.clearPreBtn" data-i18n-title="profiles.clearPreTitle" hidden>✕ Smazat předpočítaný hlas</button>
           </div>
         </div>

@@ -406,7 +406,7 @@ export class ZonosBrowserEngine {
     if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) {
       return {
         supported: false,
-        reason: 'Tento prohlížeč nemá zapnuté WebGPU (na iOS je vyžadován Safari / iOS 18.2+ nebo iOS 26+).',
+        reason: 'Tento prohlížeč nemá zapnuté WebGPU (vyžaduje Chrome 121+ na Androidu 12+ / desktopu nebo Safari na iOS 18.2+).',
       };
     }
     try {
