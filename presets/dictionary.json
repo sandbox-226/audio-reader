@@ -1,7 +1,7 @@
 [
   {
     "id": "dict-default-allcaps-lower",
-    "pattern": "(?<![\\p{L}\\p{N}])\\p{L}*(?:\\p{Lu}\\p{L}*){3,}(?![\\p{L}\\p{N}])",
+    "pattern": "(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){5,}(?![\\p{L}\\p{N}])",
     "replacement": "{{lower}}",
     "match_type": "regex",
     "case_sensitive": true,

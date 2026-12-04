@@ -4,7 +4,7 @@ import { processChunkWav } from './audio-norm.js';
 import { cleanupStaleOpfsExports, exportChapterAsMp3 } from './chapter-export.js';
 import { parseEpubBuffer } from './epub.js';
 import { applyI18nToDom, DEFAULT_UI_LOCALE, getUiLocale, setUiLocale, t } from './i18n.js';
-import { AudiobookPlayer, isIOSDevice } from './ios-player.js';
+import { AudiobookPlayer } from './ios-player.js';
 import {
   clearAllAudioCache,
   clearAppShellCaches,
@@ -17,6 +17,7 @@ import {
   getBookRecord,
   getSetting,
   inspectModelDiskCache,
+  invalidateModelDiskCacheMemo,
   listBookSummaries,
   loadDictionaryWithPresets,
   loadProfilesWithPresets,
@@ -35,6 +36,7 @@ import {
   parseImportedDictionaryJson,
   serializeDictionaryForExport,
   SUPPORTED_UI_LANGUAGES,
+  validateSafeRegexPattern,
 } from './text-norm.js';
 import {
   computeProfileSignature,
@@ -45,7 +47,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.25';
+const APP_VERSION = 'v0.1.26';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -64,6 +66,9 @@ const SHELL_RELOAD_ASSETS = [
   './js/zonos-engine.js',
   './js/ios-player.js',
   './vendor/lamejs.js',
+  './web-engine/engine.js',
+  './web-engine/worker.js',
+  './web-engine/codec-worker.js',
 ];
 
 const STEERING_CONTROL_GROUPS = [
@@ -348,6 +353,8 @@ const state = {
   chapterIndex: 0,
   chunks: [],
   activeChunkIndex: 0,
+  exporting: false,
+  precomputing: false,
   cloningCaps: {
     allowEmbedding: true,
     allowReference: true,
@@ -421,7 +428,8 @@ async function registerServiceWorker() {
       let reloading = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!hadController || reloading) return;
-        if (!player?.playing && !player?.prebufferingChapter) {
+        const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
+        if (!player?.playing && !player?.prebufferingChapter && !state.exporting && !state.precomputing && !hasOpenDialog) {
           reloading = true;
           location.reload();
         } else {
@@ -858,14 +866,51 @@ function renderToc() {
   });
 }
 
-async function renderActiveChapter({ startChunkIndex = 0 } = {}) {
+function getActiveChunkFirstBlockIndex() {
+  const currentChunk = state.chunks[state.activeChunkIndex];
+  const firstBlock = currentChunk?.blockIndices?.[0];
+  return Number.isInteger(firstBlock) ? firstBlock : null;
+}
+
+async function applyDictionaryChange() {
+  if (!state.book) return;
+  await renderActiveChapter({
+    startChunkIndex: state.activeChunkIndex,
+    preserveBlockIndex: getActiveChunkFirstBlockIndex(),
+  });
+}
+
+function resolveChunkIndexForBlock(chunks, startChunkIndex = 0, preserveBlockIndex = null) {
+  if (!Array.isArray(chunks) || !chunks.length) return 0;
+  let resolved = startChunkIndex;
+  if (preserveBlockIndex !== null) {
+    const blockToChunk = new Map();
+    chunks.forEach((ck) => {
+      for (const bIdx of ck.blockIndices || []) {
+        if (!blockToChunk.has(bIdx)) blockToChunk.set(bIdx, ck.index);
+      }
+    });
+    if (blockToChunk.has(preserveBlockIndex)) {
+      resolved = blockToChunk.get(preserveBlockIndex);
+    } else {
+      for (let b = preserveBlockIndex - 1; b >= 0; b--) {
+        if (blockToChunk.has(b)) {
+          resolved = blockToChunk.get(b);
+          break;
+        }
+      }
+    }
+  }
+  return Math.max(0, Math.min(resolved, chunks.length - 1));
+}
+
+async function renderActiveChapter({ startChunkIndex = 0, preserveBlockIndex = null } = {}) {
   const book = state.book;
   if (!book) return;
   const chapter = book.chapters[state.chapterIndex];
   const profile = getActiveProfile();
 
   state.chunks = buildChapterChunks(chapter.blocks, profile, state.dictionary, book.language);
-  state.activeChunkIndex = Math.max(0, Math.min(startChunkIndex, Math.max(0, state.chunks.length - 1)));
 
   // Map each blockIndex -> first chunkIndex containing it
   const blockToChunk = new Map();
@@ -874,6 +919,8 @@ async function renderActiveChapter({ startChunkIndex = 0 } = {}) {
       if (!blockToChunk.has(bIdx)) blockToChunk.set(bIdx, ck.index);
     }
   });
+
+  state.activeChunkIndex = resolveChunkIndexForBlock(state.chunks, startChunkIndex, preserveBlockIndex);
 
   $('#chapter-kicker').textContent = t('reader.kicker', {
     current: state.chapterIndex + 1,
@@ -966,7 +1013,10 @@ function updatePlayerChunkUI() {
   $('#btn-play-pause').classList.toggle('is-playing', Boolean(player?.playing));
 }
 
+let cacheBadgeReqSeq = 0;
+
 async function refreshChapterCacheBadge() {
+  const seq = ++cacheBadgeReqSeq;
   const badge = $('#player-cache-badge');
   if (!state.book || !state.chunks.length) {
     badge.textContent = '';
@@ -977,9 +1027,10 @@ async function refreshChapterCacheBadge() {
   const cachedCount = await countChapterCachedChunks(
     state.book.id,
     state.chapterIndex,
-    state.chunks.length,
+    state.chunks,
     sig
   );
+  if (seq !== cacheBadgeReqSeq) return;
   badge.textContent = t('player.cacheBadge', {
     cached: cachedCount,
     total: state.chunks.length,
@@ -1304,7 +1355,7 @@ function renderDictionaryList() {
     chk.addEventListener('change', async () => {
       entry.enabled = chk.checked;
       await saveDictionaryEntry(entry);
-      if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+      await applyDictionaryChange();
     });
 
     const txt = document.createElement('span');
@@ -1320,7 +1371,7 @@ function renderDictionaryList() {
       await deleteDictionaryEntry(entry.id);
       state.dictionary = await loadDictionaryWithPresets();
       renderDictionaryList();
-      if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+      await applyDictionaryChange();
     });
 
     row.append(chk, txt, del);
@@ -1396,7 +1447,22 @@ async function renderLibraryModal() {
     });
 
     card.querySelector('.btn-del').addEventListener('click', async () => {
+      const wasOpenBook = state.book?.id === b.id;
       await deleteBookRecord(b.id);
+      if (wasOpenBook) {
+        if (player?.playing) player.pause();
+        player?.cancelPrebuffer?.();
+        state.book = null;
+        state.chunks = [];
+        state.chapterIndex = 0;
+        state.activeChunkIndex = 0;
+        await setSetting('lastBookId', null);
+        $('#book-header-title').textContent = 'EPUB Čtečka & ZONOS3 WebGPU';
+        $('#empty-reader-state').hidden = false;
+        $('#reader-article').hidden = true;
+        $('#player-bar').hidden = true;
+        await refreshChapterCacheBadge();
+      }
       await renderLibraryModal();
       toast(t('library.bookDeleted'));
     });
@@ -1638,17 +1704,26 @@ async function init() {
     $('#model-status-pill').textContent = t('model.pillLoadingPct', { pct });
   });
 
+  let lastEncoderToastAt = 0;
   zonos.onEncoderProgress((p) => {
+    const now = Date.now();
     const pct = p.total > 0 ? Math.round((p.loaded / p.total) * 100) : 0;
+    if (pct < 100 && now - lastEncoderToastAt < 1500) return;
+    lastEncoderToastAt = now;
     toast(t('model.encoderProgress', { models: p.models.join('+'), pct }));
   });
 
   zonos.onStateChange(async (st) => {
-    const cache = await inspectModelDiskCache();
-    updateModelHeaderBadge(cache.hasCachedShards);
-    if (st.ready) {
-      populateSpeakerSelect(getEditingProfile()?.speaker_id || '');
-      await refreshModelModalStats();
+    try {
+      invalidateModelDiskCacheMemo();
+      const cache = await inspectModelDiskCache({ forceRefresh: true });
+      updateModelHeaderBadge(cache.hasCachedShards);
+      if (st.ready) {
+        populateSpeakerSelect(getEditingProfile()?.speaker_id || '');
+        await refreshModelModalStats();
+      }
+    } catch (err) {
+      console.warn(err);
     }
   });
 
@@ -1745,8 +1820,9 @@ async function init() {
     loadProfileIntoForm(getActiveProfile());
     if (state.book) {
       const wasPlaying = player.playing;
+      const preserveBlockIndex = getActiveChunkFirstBlockIndex();
       if (wasPlaying) player.pause();
-      await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+      await renderActiveChapter({ startChunkIndex: state.activeChunkIndex, preserveBlockIndex });
       if (wasPlaying) await player.play(state.activeChunkIndex);
     }
   });
@@ -1764,8 +1840,10 @@ async function init() {
     }
     player.unlockAudioFromGesture();
     try {
-      await player.prebufferWholeChapter(({ done, total, completed }) => {
-        if (completed) {
+      await player.prebufferWholeChapter(({ done, total, completed, aborted }) => {
+        if (aborted) {
+          btn.textContent = t('player.prebufferBtn');
+        } else if (completed) {
           btn.textContent = t('player.prebufferReady');
           toast(t('player.prebufferToastReady'), 'ok');
           setTimeout(() => {
@@ -1785,9 +1863,15 @@ async function init() {
   let activeExportCleanup = null;
 
   $('#btn-export-chapter-mp3').addEventListener('click', async () => {
-    if (!state.book || !state.chunks.length) return;
+    if (!state.book || !state.chunks.length || state.exporting) return;
     const btn = $('#btn-export-chapter-mp3');
     btn.disabled = true;
+    state.exporting = true;
+    const snapBook = state.book;
+    const snapChapterIndex = state.chapterIndex;
+    const snapChunks = state.chunks.slice();
+    const snapProfile = { ...getActiveProfile() };
+    const snapChapterTitle = snapBook.chapters[snapChapterIndex]?.title || `Kapitola ${snapChapterIndex + 1}`;
     try {
       if (activeExportUrl) {
         URL.revokeObjectURL(activeExportUrl);
@@ -1799,8 +1883,24 @@ async function init() {
       }
 
       const { file, cleanup } = await exportChapterAsMp3({
-        totalChunks: state.chunks.length,
-        getChunkAudio: (i) => player.ensureChunkAudio(i),
+        totalChunks: snapChunks.length,
+        getChunkAudio: async (i) => {
+          const prevCtx = {
+            book: player.book,
+            chapterIndex: player.chapterIndex,
+            chunks: player.chunks,
+            chunkIndex: player.chunkIndex,
+            profile: player.profile,
+          };
+          if (
+            prevCtx.book?.id !== snapBook.id ||
+            prevCtx.chapterIndex !== snapChapterIndex ||
+            prevCtx.chunks !== snapChunks
+          ) {
+            throw new Error('Export byl přerušen změnou kapitoly nebo knihy.');
+          }
+          return player.ensureChunkAudio(i);
+        },
         onProgress: ({ current, total }) => {
           btn.textContent = t('player.exportMp3Progress', { current, total });
         },
@@ -1809,15 +1909,16 @@ async function init() {
       const url = URL.createObjectURL(file);
       activeExportUrl = url;
       const a = document.createElement('a');
-      const chTitle = state.book.chapters[state.chapterIndex].title.replace(/[^\p{L}\p{N}_-]+/gu, '_');
+      const chTitle = snapChapterTitle.replace(/[^\p{L}\p{N}_-]+/gu, '_');
       a.href = url;
-      a.download = `${String(state.chapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
+      a.download = `${String(snapChapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
       a.click();
       await refreshChapterCacheBadge();
       toast(t('player.exportMp3Success'), 'ok');
     } catch (err) {
       toast(err?.message || t('player.exportMp3Failed'), 'error');
     } finally {
+      state.exporting = false;
       btn.disabled = false;
       btn.textContent = t('player.exportMp3Btn');
     }
@@ -1840,6 +1941,12 @@ async function init() {
     renderProfileSelectors();
     loadProfileIntoForm(getEditingProfile());
     renderDictionaryList();
+  });
+  $('#dialog-profiles').addEventListener('close', () => {
+    if (samplePreviewBlobUrl) {
+      URL.revokeObjectURL(samplePreviewBlobUrl);
+      samplePreviewBlobUrl = null;
+    }
   });
   bindDialog($('#dialog-library'), $('#btn-open-library'), $('#btn-close-dialog-library'), renderLibraryModal);
 
@@ -1903,10 +2010,12 @@ async function init() {
 
   // ---- Profile Modal Actions ----
   async function runVoicePrecompute(prof, kind, { auto = false } = {}) {
-    if (!prof?.reference_audio_base64) {
+    const mergedProf = collectProfileFromForm(prof);
+    if (!mergedProf?.reference_audio_base64) {
       toast(t('profiles.precomputeNeedSample'), 'error');
       return;
     }
+    state.precomputing = true;
     const btnEmb = $('#btn-precompute-embedding');
     const btnRef = $('#btn-precompute-reference');
     const refStatus = $('#pf-ref-status');
@@ -1930,21 +2039,21 @@ async function init() {
 
     try {
       if (kind === 'reference') {
-        const res = await zonos.extractVoiceReferenceCodes(prof.reference_audio_base64, {
+        const res = await zonos.extractVoiceReferenceCodes(mergedProf.reference_audio_base64, {
           onProgress,
         });
-        prof.speaker_reference_codes = res.referenceCodes;
-        prof.speaker_reference_frames = res.frames;
-        prof.speaker_mode = 'clone';
+        mergedProf.speaker_reference_codes = res.referenceCodes;
+        mergedProf.speaker_reference_frames = res.frames;
+        mergedProf.speaker_mode = 'clone';
         toast(t('profiles.precomputeRefDone', { frames: res.frames }), 'ok');
       } else {
-        const res = await zonos.extractVoiceEmbedding(prof.reference_audio_base64, {
-          filename: prof.reference_audio_filename || 'reference.wav',
+        const res = await zonos.extractVoiceEmbedding(mergedProf.reference_audio_base64, {
+          filename: mergedProf.reference_audio_filename || 'reference.wav',
           onProgress,
         });
-        prof.speaker_embedding_base64 = res.embeddingBase64;
-        prof.speaker_embedding_name = res.embeddingName;
-        prof.speaker_mode = 'clone';
+        mergedProf.speaker_embedding_base64 = res.embeddingBase64;
+        mergedProf.speaker_embedding_name = res.embeddingName;
+        mergedProf.speaker_mode = 'clone';
         toast(
           t('profiles.precomputeEmbDone', {
             sec: res.seconds ? `${res.seconds.toFixed(1)} s, ` : '',
@@ -1953,12 +2062,12 @@ async function init() {
         );
       }
 
-      if (state.profiles.some((p) => p.id === prof.id)) {
-        await saveUserProfile(prof);
+      if (state.profiles.some((p) => p.id === mergedProf.id)) {
+        await saveUserProfile(mergedProf);
         state.profiles = await loadProfilesWithPresets();
       }
-      if (state.editingProfileId === prof.id) {
-        loadProfileIntoForm(prof);
+      if (state.editingProfileId === mergedProf.id) {
+        loadProfileIntoForm(mergedProf);
       }
       renderProfileSelectors();
       await refreshModelModalStats();
@@ -1976,11 +2085,12 @@ async function init() {
             : t('profiles.precomputeFailed', { msg }),
           'error'
         );
-        if (state.editingProfileId === prof.id) {
-          loadProfileIntoForm(prof);
+        if (state.editingProfileId === mergedProf.id) {
+          loadProfileIntoForm(mergedProf);
         }
       }
     } finally {
+      state.precomputing = false;
       applyCloningCapabilitiesToUi(state.cloningCaps, getEditingProfile());
     }
   }
@@ -2043,6 +2153,18 @@ async function init() {
   $('#pf-laci').addEventListener('change', syncLaciGuardUI);
   $('#btn-reset-controls').addEventListener('click', () => renderControlSliders({}));
 
+  async function applyActiveProfileChange(profileToLoad = null) {
+    const preserveBlockIndex = getActiveChunkFirstBlockIndex();
+    if (player?.playing) player.pause();
+    renderProfileSelectors();
+    if (profileToLoad) {
+      loadProfileIntoForm(profileToLoad);
+    }
+    if (state.book) {
+      await renderActiveChapter({ startChunkIndex: state.activeChunkIndex, preserveBlockIndex });
+    }
+  }
+
   $('#btn-save-profile').addEventListener('click', async () => {
     const base = getEditingProfile();
     const updated = collectProfileFromForm(base);
@@ -2052,8 +2174,7 @@ async function init() {
     state.activeProfileId = updated.id;
     state.editingProfileId = updated.id;
     await setSetting('activeProfileId', updated.id);
-    renderProfileSelectors();
-    if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    await applyActiveProfileChange();
     toast(t('profiles.savedToast', { name: updated.name }), 'ok');
   });
 
@@ -2117,9 +2238,7 @@ async function init() {
     state.editingProfileId = fresh.id;
     state.activeProfileId = fresh.id;
     await setSetting('activeProfileId', fresh.id);
-    renderProfileSelectors();
-    loadProfileIntoForm(fresh);
-    if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    await applyActiveProfileChange(fresh);
     toast(t('profiles.createdToast'), 'ok');
   });
 
@@ -2132,8 +2251,7 @@ async function init() {
     state.editingProfileId = base.id;
     state.activeProfileId = base.id;
     await setSetting('activeProfileId', base.id);
-    renderProfileSelectors();
-    loadProfileIntoForm(base);
+    await applyActiveProfileChange(base);
     toast(t('profiles.duplicatedToast'), 'ok');
   });
 
@@ -2148,8 +2266,7 @@ async function init() {
     state.activeProfileId = state.profiles[0].id;
     state.editingProfileId = state.activeProfileId;
     await setSetting('activeProfileId', state.activeProfileId);
-    renderProfileSelectors();
-    loadProfileIntoForm(getEditingProfile());
+    await applyActiveProfileChange(getEditingProfile());
     toast(t('profiles.deletedToast'));
   });
 
@@ -2185,10 +2302,12 @@ async function init() {
 
       const savedEntries = [];
       for (const rawItem of rawItems) {
-        if (!rawItem || typeof rawItem !== 'object') {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
           throw new Error('Neplatný objekt profilu');
         }
         const item = { ...rawItem };
+        delete item._deleted;
+        delete item._source;
         if (item.speaker_embedding_base64) {
           decodeFloat32NpyBase64(item.speaker_embedding_base64);
         }
@@ -2217,8 +2336,7 @@ async function init() {
       state.activeProfileId = first.id;
       state.editingProfileId = first.id;
       await setSetting('activeProfileId', first.id);
-      renderProfileSelectors();
-      loadProfileIntoForm(getEditingProfile());
+      await applyActiveProfileChange(getEditingProfile());
       const hasPre = Boolean(
         first.speaker_embedding_base64 ||
           (Array.isArray(first.speaker_reference_codes) && first.speaker_reference_codes.length)
@@ -2252,7 +2370,8 @@ async function init() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${prof.id}.profile.json`;
+    const safeDlId = String(prof.id || 'profile').replace(/[^A-Za-z0-9._-]+/g, '_');
+    a.download = `${safeDlId}.profile.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     if (hasPrecomputed) {
@@ -2266,8 +2385,7 @@ async function init() {
     state.dictionary = await loadDictionaryWithPresets();
     state.activeProfileId = state.profiles[0]?.id || null;
     state.editingProfileId = state.activeProfileId;
-    renderProfileSelectors();
-    loadProfileIntoForm(getEditingProfile());
+    await applyActiveProfileChange(getEditingProfile());
     renderDictionaryList();
     toast(t('profiles.resetPresetsToast'), 'ok');
   });
@@ -2283,6 +2401,14 @@ async function init() {
       dictionary: state.dictionary,
     });
     if (!normalized) return;
+
+    if (player?.playing) player.pause();
+    try {
+      previewAudio.pause();
+      previewAudio.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
 
     btn.disabled = true;
     btn.textContent = t('profiles.testGenerating');
@@ -2359,7 +2485,7 @@ async function init() {
         );
       }
       renderDictionaryList();
-      if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+      await applyDictionaryChange();
     } catch (err) {
       toast(t('profiles.dictImportInvalid', { msg: err?.message || err }), 'error');
     } finally {
@@ -2372,6 +2498,14 @@ async function init() {
     const replacement = $('#dict-replacement').value;
     const matchType = $('#dict-match-type').value;
     if (!pattern) return;
+    if (matchType === 'regex') {
+      try {
+        validateSafeRegexPattern(pattern, false);
+      } catch (err) {
+        toast(err?.message || String(err), 'error');
+        return;
+      }
+    }
     await saveDictionaryEntry({
       pattern,
       replacement,
@@ -2385,7 +2519,7 @@ async function init() {
     $('#dict-replacement').value = '';
     state.dictionary = await loadDictionaryWithPresets();
     renderDictionaryList();
-    if (state.book) await renderActiveChapter({ startChunkIndex: state.activeChunkIndex });
+    await applyDictionaryChange();
   });
 
   $('#btn-clear-audio-cache').addEventListener('click', async () => {

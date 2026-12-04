@@ -2,12 +2,21 @@
 // + Cache Storage & Persistent Storage inspection for ZONOS3-Mini WebGPU model shards.
 
 const DB_NAME = 'epub-zonos-reader-v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 export const APP_SHELL_CACHE_PREFIX = 'epub-zonos-shell-';
 export const ZONOS_MODEL_CACHE_PREFIX = 'zonos3-web-models-';
 export const ZONOS_ACTIVE_MODEL_CACHE = 'zonos3-web-models-v6';
 
 let dbPromise = null;
+let _modelCacheMemo = null;
+
+export function invalidateModelDiskCacheMemo() {
+  _modelCacheMemo = null;
+}
+
+export function resetDbConnectionForTests() {
+  dbPromise = null;
+}
 
 function openDb() {
   if (dbPromise) return dbPromise;
@@ -18,6 +27,9 @@ function openDb() {
       if (!db.objectStoreNames.contains('books')) {
         const books = db.createObjectStore('books', { keyPath: 'id' });
         books.createIndex('updatedAt', 'updatedAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('book_progress')) {
+        db.createObjectStore('book_progress', { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains('profiles')) {
         db.createObjectStore('profiles', { keyPath: 'id' });
@@ -34,8 +46,25 @@ function openDb() {
         db.createObjectStore('settings', { keyPath: 'key' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      db.onversionchange = () => {
+        dbPromise = null;
+        try {
+          db.close();
+        } catch {
+          /* ignore */
+        }
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
   });
   return dbPromise;
 }
@@ -63,6 +92,7 @@ function txReq(storeName, mode, fn) {
         }
         tx.oncomplete = () => resolve(result);
         tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
       })
   );
 }
@@ -78,6 +108,14 @@ export async function setSetting(key, value) {
 }
 
 // ------------------------------------------------------------------ Books
+function hasProgressStore(db) {
+  try {
+    return Boolean(db.objectStoreNames?.contains?.('book_progress'));
+  } catch {
+    return false;
+  }
+}
+
 export async function saveBookRecord(record) {
   const now = new Date().toISOString();
   const full = {
@@ -86,31 +124,109 @@ export async function saveBookRecord(record) {
     addedAt: record.addedAt || now,
   };
   await txReq('books', 'readwrite', (s) => s.put(full));
+  const db = await openDb();
+  if (hasProgressStore(db)) {
+    await txReq('book_progress', 'readwrite', (s) =>
+      s.put({
+        id: full.id,
+        currentChapter: full.currentChapter || 0,
+        currentChunk: full.currentChunk || 0,
+        updatedAt: now,
+      })
+    ).catch(() => {});
+  }
   return full;
 }
 
 export async function listBookSummaries() {
+  const db = await openDb();
   const rows = await txReq('books', 'readonly', (s) => s.getAll());
+  const progressById = new Map();
+  if (hasProgressStore(db)) {
+    try {
+      const pRows = (await txReq('book_progress', 'readonly', (s) => s.getAll())) || [];
+      for (const p of pRows) {
+        if (p?.id) progressById.set(p.id, p);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
   return (rows || [])
-    .map(({ epubBytes: _bytes, ...summary }) => summary)
+    .map(({ epubBytes: _bytes, ...summary }) => {
+      const prog = progressById.get(summary.id);
+      if (prog && String(prog.updatedAt || '') >= String(summary.updatedAt || '')) {
+        return {
+          ...summary,
+          currentChapter: prog.currentChapter ?? summary.currentChapter,
+          currentChunk: prog.currentChunk ?? summary.currentChunk,
+          updatedAt: prog.updatedAt || summary.updatedAt,
+        };
+      }
+      return summary;
+    })
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 }
 
 export async function getBookRecord(bookId) {
-  return (await txReq('books', 'readonly', (s) => s.get(bookId))) || null;
+  const db = await openDb();
+  const rec = (await txReq('books', 'readonly', (s) => s.get(bookId))) || null;
+  if (!rec) return null;
+  if (hasProgressStore(db)) {
+    try {
+      const prog = await txReq('book_progress', 'readonly', (s) => s.get(bookId));
+      if (prog && String(prog.updatedAt || '') >= String(rec.updatedAt || '')) {
+        rec.currentChapter = prog.currentChapter ?? rec.currentChapter;
+        rec.currentChunk = prog.currentChunk ?? rec.currentChunk;
+        rec.updatedAt = prog.updatedAt || rec.updatedAt;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return rec;
 }
 
 export async function updateBookProgress(bookId, chapterIndex, chunkIndex) {
+  const db = await openDb();
+  const now = new Date().toISOString();
+  if (hasProgressStore(db)) {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['books', 'book_progress'], 'readwrite');
+      const booksStore = tx.objectStore('books');
+      const progStore = tx.objectStore('book_progress');
+      const getReq = booksStore.get(bookId);
+      getReq.onsuccess = () => {
+        if (getReq.result) {
+          progStore.put({
+            id: bookId,
+            currentChapter: chapterIndex,
+            currentChunk: chunkIndex,
+            updatedAt: now,
+          });
+        }
+      };
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+    });
+    return;
+  }
   const rec = await getBookRecord(bookId);
   if (!rec) return;
   rec.currentChapter = chapterIndex;
   rec.currentChunk = chunkIndex;
-  rec.updatedAt = new Date().toISOString();
+  rec.updatedAt = now;
   await txReq('books', 'readwrite', (s) => s.put(rec));
 }
 
 export async function deleteBookRecord(bookId) {
   await txReq('books', 'readwrite', (s) => s.delete(bookId));
+  const db = await openDb();
+  if (hasProgressStore(db)) {
+    await txReq('book_progress', 'readwrite', (s) => s.delete(bookId)).catch(() => {});
+  }
   await clearBookAudioCache(bookId);
 }
 
@@ -242,8 +358,19 @@ export async function deleteDictionaryEntry(entryId) {
 // ------------------------------------------------------------------ Synthesized Chunk Audio Cache
 export const AUDIO_CACHE_MAX_BYTES = 250 * 1024 * 1024; // 250 MiB (~6h of 96 kbps mono MP3)
 
-export function makeAudioCacheKey(bookId, chapterIndex, chunkIndex, profileSig) {
-  return `${bookId}::ch${chapterIndex}::ck${chunkIndex}::${profileSig}`;
+export function hashTextForCacheKey(text) {
+  const str = String(text || '');
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function makeAudioCacheKey(bookId, chapterIndex, chunkIndex, profileSig, textHash = '') {
+  const base = `${bookId}::ch${chapterIndex}::ck${chunkIndex}::${profileSig}`;
+  return textHash ? `${base}::${textHash}` : base;
 }
 
 export function extractCachedAudio(record) {
@@ -298,6 +425,7 @@ export async function getAudioCacheStats() {
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => resolve({ count, totalBytes });
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
   });
 }
 
@@ -357,6 +485,7 @@ export async function pruneAudioCache({
         remainingBytes: Math.max(0, totalBytes - freedBytes),
       });
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
   });
 }
 
@@ -421,14 +550,37 @@ export async function putCachedChunkAudio({
   }
 }
 
-export async function countChapterCachedChunks(bookId, chapterIndex, totalChunks, profileSig) {
-  let count = 0;
-  for (let i = 0; i < totalChunks; i++) {
-    const k = makeAudioCacheKey(bookId, chapterIndex, i, profileSig);
-    const hit = await getCachedChunkAudio(k);
-    if (extractCachedAudio(hit)) count++;
+export async function countChapterCachedChunks(bookId, chapterIndex, chunksOrCount, profileSig) {
+  const keys = [];
+  if (Array.isArray(chunksOrCount)) {
+    for (let i = 0; i < chunksOrCount.length; i++) {
+      const th = chunksOrCount[i]?.normalizedText ? hashTextForCacheKey(chunksOrCount[i].normalizedText) : '';
+      keys.push(makeAudioCacheKey(bookId, chapterIndex, i, profileSig, th));
+    }
+  } else {
+    const total = Number(chunksOrCount) || 0;
+    for (let i = 0; i < total; i++) {
+      keys.push(makeAudioCacheKey(bookId, chapterIndex, i, profileSig));
+    }
   }
-  return count;
+  if (!keys.length) return 0;
+
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('audio_cache', 'readonly');
+    const store = tx.objectStore('audio_cache');
+    let count = 0;
+    for (const k of keys) {
+      const req = store.get(k);
+      req.onsuccess = () => {
+        if (extractCachedAudio(req.result)) count++;
+      };
+      req.onerror = () => reject(req.error);
+    }
+    tx.oncomplete = () => resolve(count);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+  });
 }
 
 export async function clearBookAudioCache(bookId) {
@@ -445,8 +597,10 @@ export async function clearBookAudioCache(bookId) {
         cursor.continue();
       }
     };
+    req.onerror = () => reject(req.error);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
   });
 }
 
@@ -467,7 +621,10 @@ export async function requestPersistentStorage() {
   }
 }
 
-export async function inspectModelDiskCache() {
+export async function inspectModelDiskCache({ forceRefresh = false } = {}) {
+  if (!forceRefresh && _modelCacheMemo && Date.now() - _modelCacheMemo.ts < 5000) {
+    return { ..._modelCacheMemo.info };
+  }
   const info = {
     cacheApiAvailable: typeof caches !== 'undefined',
     hasCachedShards: false,
@@ -540,7 +697,8 @@ export async function inspectModelDiskCache() {
   } catch (err) {
     console.warn('Chyba při kontrole diskové cache modelu:', err);
   }
-  return info;
+  _modelCacheMemo = { ts: Date.now(), info };
+  return { ...info };
 }
 
 export async function clearAppShellCaches() {
@@ -557,6 +715,7 @@ export async function clearAppShellCaches() {
 }
 
 export async function clearModelDiskCache() {
+  invalidateModelDiskCacheMemo();
   if (typeof caches === 'undefined') return 0;
   const keys = await caches.keys();
   let removed = 0;

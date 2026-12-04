@@ -32,25 +32,50 @@ export async function cleanupStaleOpfsExports() {
 
 function createWorkerRpc(worker) {
   let nextId = 1;
+  let dead = false;
+  let deadError = null;
   const pending = new Map();
   worker.onmessage = (ev) => {
     const { id, ok, error } = ev.data || {};
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
+    if (entry.timer) clearTimeout(entry.timer);
     if (ok) entry.resolve();
     else entry.reject(new Error(error || 'OPFS worker error'));
   };
   worker.onerror = (ev) => {
-    const err = new Error(ev?.message || 'OPFS worker failed');
-    for (const entry of pending.values()) entry.reject(err);
+    dead = true;
+    deadError = new Error(ev?.message || 'OPFS worker failed');
+    for (const entry of pending.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.reject(deadError);
+    }
     pending.clear();
   };
-  return (payload, transfer = []) =>
+  return (payload, transfer = [], { timeoutMs = 0 } = {}) =>
     new Promise((resolve, reject) => {
+      if (dead) {
+        reject(deadError || new Error('OPFS worker is dead'));
+        return;
+      }
       const id = nextId++;
-      pending.set(id, { resolve, reject });
-      worker.postMessage({ ...payload, id }, transfer);
+      let timer = null;
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (pending.delete(id)) {
+            reject(new Error('OPFS worker RPC timeout'));
+          }
+        }, timeoutMs);
+      }
+      pending.set(id, { resolve, reject, timer });
+      try {
+        worker.postMessage({ ...payload, id }, transfer);
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        pending.delete(id);
+        reject(err);
+      }
     });
 }
 
@@ -94,8 +119,23 @@ export async function createDiskStreamWriter(filename, { preferWorker = false } 
         };
       }
 
-      if (typeof Worker === 'function' && typeof location !== 'undefined') {
-        const workerUrl = new URL('./js/opfs-writer-worker.js', location.href).href;
+      if (typeof Worker === 'function') {
+        let workerUrl = './js/opfs-writer-worker.js';
+        try {
+          if (typeof location !== 'undefined' && location.href) {
+            let baseUrl = location.href;
+            if (
+              location.pathname &&
+              !location.pathname.endsWith('/') &&
+              !/\/[^/]+\.[a-z0-9]+$/i.test(location.pathname)
+            ) {
+              baseUrl = `${location.origin}${location.pathname}/${location.search || ''}`;
+            }
+            workerUrl = new URL('./js/opfs-writer-worker.js', baseUrl).href;
+          }
+        } catch {
+          /* fallback */
+        }
         const worker = new Worker(workerUrl);
         const call = createWorkerRpc(worker);
         try {
@@ -120,7 +160,7 @@ export async function createDiskStreamWriter(filename, { preferWorker = false } 
             async cleanup() {
               if (!closed) {
                 closed = true;
-                await call({ type: 'abort' }).catch(() => {});
+                await call({ type: 'abort' }, [], { timeoutMs: 5000 }).catch(() => {});
               }
               worker.terminate();
               await root.removeEntry(filename).catch(() => {});

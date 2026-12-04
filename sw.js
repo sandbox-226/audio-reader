@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = 'v0.1.25';
+const APP_VERSION = 'v0.1.26';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   './',
@@ -70,7 +70,9 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         if (cached) return cached;
         const res = await fetch(request);
-        if (res.ok) cache.put(request, res.clone());
+        if (res.status === 200 && res.type === 'basic') {
+          event.waitUntil(cache.put(request, res.clone()).catch(() => {}));
+        }
         return res;
       })
     );
@@ -79,20 +81,34 @@ self.addEventListener('fetch', (event) => {
 
   // Network-first for app shell (HTML, JS, CSS, presets) so iOS/PWA updates apply immediately
   event.respondWith(
-    fetch(request.url, { cache: 'reload' })
+    fetch(request, { cache: 'reload' })
       .then((res) => {
-        if (res.ok) {
+        if (res.status === 200 && res.type === 'basic') {
           const copy = res.clone();
-          const key = request.mode === 'navigate' ? './index.html' : request;
-          caches.open(SHELL_CACHE).then((c) => c.put(key, copy));
+          const key = request.mode === 'navigate' ? './index.html' : `${url.origin}${url.pathname}`;
+          event.waitUntil(
+            caches
+              .open(SHELL_CACHE)
+              .then((c) => c.put(key, copy))
+              .catch(() => {})
+          );
         }
         return res;
       })
       .catch(async () => {
+        const shell = await caches.open(SHELL_CACHE);
         if (request.mode === 'navigate') {
-          return (await caches.match('./index.html')) || (await caches.match('./'));
+          return (
+            (await shell.match('./index.html')) ||
+            (await shell.match('./')) ||
+            new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+          );
         }
-        return caches.match(request, { ignoreSearch: true });
+        return (
+          (await shell.match(`${url.origin}${url.pathname}`)) ||
+          (await shell.match(request, { ignoreSearch: true })) ||
+          new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+        );
       })
   );
 });

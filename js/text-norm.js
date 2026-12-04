@@ -457,6 +457,76 @@ function matchCaseLike(source, target) {
   return target;
 }
 
+const MAX_REGEX_PATTERN_LENGTH = 500;
+const DEFAULT_LINEAR_ALLCAPS_PATTERN =
+  '(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){5,}(?![\\p{L}\\p{N}])';
+const LEGACY_ALLCAPS_PATTERNS = new Set([
+  '(?<![\\p{L}\\p{N}])\\p{L}*(?:\\p{Lu}\\p{L}*){3,}(?![\\p{L}\\p{N}])',
+  '(?<![\\p{L}\\p{N}])\\p{L}*(?:\\p{Lu}\\p{L}*){5,}(?![\\p{L}\\p{N}])',
+]);
+
+export function validateSafeRegexPattern(pattern, caseSensitive = false) {
+  const src = String(pattern || '');
+  if (!src.trim()) {
+    throw new Error('Regulární výraz nesmí být prázdný.');
+  }
+  if (src.length > MAX_REGEX_PATTERN_LENGTH) {
+    throw new Error(`Regulární výraz je příliš dlouhý (max ${MAX_REGEX_PATTERN_LENGTH} znaků).`);
+  }
+  new RegExp(src, caseSensitive ? 'gu' : 'giu');
+  if (src === DEFAULT_LINEAR_ALLCAPS_PATTERN) {
+    return src;
+  }
+  if (/(?<!\\)(?:[+*]|\{\d+,\d*\})\s*(?:[+*]|\{\d+,)/.test(src)) {
+    throw new Error(`Regulární výraz "${src}" obsahuje nebezpečné vnořené kvantifikátory.`);
+  }
+  const stack = [];
+  let inClass = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\\' && i + 1 < src.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '[' && !inClass) {
+      inClass = true;
+    } else if (ch === ']' && inClass) {
+      inClass = false;
+    } else if (!inClass) {
+      if (ch === '(') {
+        stack.push(i);
+      } else if (ch === ')' && stack.length) {
+        const start = stack.pop();
+        const rest = src.slice(i + 1);
+        if (/^(?:[+*]|\{\d+,)/.test(rest)) {
+          const inner = src.slice(start + 1, i).replace(/^\?[a-zA-Z-]*:/, '');
+          let hasInnerQuant = false;
+          let innerCls = false;
+          for (let j = 0; j < inner.length; j++) {
+            const c2 = inner[j];
+            if (c2 === '\\' && j + 1 < inner.length) {
+              j += 1;
+              continue;
+            }
+            if (c2 === '[' && !innerCls) {
+              innerCls = true;
+            } else if (c2 === ']' && innerCls) {
+              innerCls = false;
+            } else if (!innerCls && (c2 === '+' || c2 === '*' || (c2 === '{' && /^\{\d+,/.test(inner.slice(j))))) {
+              hasInnerQuant = true;
+              break;
+            }
+          }
+          if (hasInnerQuant) {
+            throw new Error(`Regulární výraz "${src}" obsahuje vnořené kvantifikátory (riziko ReDoS).`);
+          }
+        }
+      }
+    }
+  }
+  return src;
+}
+
 export function applyCustomDictionary(text, entries, language, stage) {
   if (!text || !Array.isArray(entries) || !entries.length) return text;
   const normLang = resolveZonosLanguage(language);
@@ -472,7 +542,12 @@ export function applyCustomDictionary(text, entries, language, stage) {
     try {
       let rx;
       if (entry.match_type === 'regex') {
-        rx = new RegExp(entry.pattern, flags);
+        const pat =
+          entry.id === 'dict-default-allcaps-lower' && LEGACY_ALLCAPS_PATTERNS.has(entry.pattern)
+            ? DEFAULT_LINEAR_ALLCAPS_PATTERN
+            : entry.pattern;
+        validateSafeRegexPattern(pat, Boolean(entry.case_sensitive));
+        rx = new RegExp(pat, flags);
       } else if (entry.match_type === 'phrase') {
         rx = new RegExp(escapeRegExp(entry.pattern), flags);
       } else if (entry.match_type === 'prefix') {
@@ -493,7 +568,7 @@ export function applyCustomDictionary(text, entries, language, stage) {
               const grp = grpStr !== undefined ? Number(grpStr) : 0;
               const val = grp === 0 ? fullMatch : typeof args[grp - 1] === 'string' ? args[grp - 1] : '';
               if (op === 'lower') return val.toLowerCase();
-              if (op === 'upper') return val.upper ? val.upper() : val.toUpperCase();
+              if (op === 'upper') return val.toUpperCase();
               return val ? val[0].toUpperCase() + val.slice(1).toLowerCase() : '';
             })
             .replaceAll('\\L\\g<0>', fullMatch.toLowerCase())
@@ -503,8 +578,10 @@ export function applyCustomDictionary(text, entries, language, stage) {
         });
       } else if (preserveCase) {
         out = out.replace(rx, (fullMatch) => matchCaseLike(fullMatch, rawRepl));
-      } else {
+      } else if (entry.match_type === 'regex') {
         out = out.replace(rx, rawRepl);
+      } else {
+        out = out.replace(rx, () => rawRepl);
       }
     } catch (err) {
       console.warn('Neplatné pravidlo ve slovníku:', entry.pattern, err);
@@ -623,7 +700,7 @@ export function parseImportedDictionaryJson(rawInput, existingEntries = []) {
 
     if (matchType === 'regex') {
       try {
-        new RegExp(pattern, caseSensitive ? 'gu' : 'giu');
+        validateSafeRegexPattern(pattern, caseSensitive);
       } catch (err) {
         throw new Error(`Rule #${i + 1} has invalid regex "${pattern}": ${err?.message || err}`);
       }

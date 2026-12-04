@@ -142,8 +142,8 @@ export function decodeFloat32NpyBase64(b64) {
   } else {
     throw new Error(`Nepodporovaná verze .npy (${major}).`);
   }
-  if (dataOffset > u8.length) {
-    throw new Error('Poškozený .npy soubor (zkrácená hlavička).');
+  if (dataOffset > u8.length || headerLen > 65536) {
+    throw new Error('Poškozený .npy soubor (neplatná nebo zkrácená hlavička).');
   }
   const headerStr = String.fromCharCode(...u8.subarray(dataOffset - headerLen, dataOffset));
   const descrMatch = /'descr'\s*:\s*'([^']+)'/.exec(headerStr);
@@ -270,16 +270,35 @@ export function evaluateCloningCapabilities(cache, mode = 'webgpu', gpu = null) 
   };
 }
 
+function fnv1aHex(str) {
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
 export function computeProfileSignature(profile) {
+  const rawControls = profile.controls || {};
+  const sortedControls = {};
+  for (const k of Object.keys(rawControls).sort()) {
+    sortedControls[k] = rawControls[k];
+  }
+  const refB64 = profile.reference_audio_base64 ? String(profile.reference_audio_base64) : '';
+  const embB64 = profile.speaker_embedding_base64 ? String(profile.speaker_embedding_base64) : '';
+  const refCodes = Array.isArray(profile.speaker_reference_codes) ? profile.speaker_reference_codes : null;
   const relevant = {
     speaker_mode: profile.speaker_mode,
     conditioning_mode: profile.conditioning_mode || 'auto',
     speaker_id: profile.speaker_id || '',
-    has_ref: Boolean(profile.reference_audio_base64),
+    has_ref: Boolean(refB64),
+    ref_sig: refB64 ? fnv1aHex(refB64) : '',
     ref_name: profile.reference_audio_filename || '',
-    has_emb: Boolean(profile.speaker_embedding_base64),
-    emb_sig: profile.speaker_embedding_base64 ? String(profile.speaker_embedding_base64).slice(0, 32) : '',
-    ref_codes_len: Array.isArray(profile.speaker_reference_codes) ? profile.speaker_reference_codes.length : 0,
+    has_emb: Boolean(embB64),
+    emb_sig: embB64 ? fnv1aHex(embB64) : '',
+    ref_codes_len: refCodes ? refCodes.length : 0,
+    ref_codes_sig: refCodes ? fnv1aHex(JSON.stringify(refCodes)) : '',
     language: profile.language || 'cs',
     use_textnorm: profile.use_textnorm !== false,
     use_custom_dict: profile.use_custom_dict !== false,
@@ -293,21 +312,18 @@ export function computeProfileSignature(profile) {
     repetition_penalty: Number(profile.repetition_penalty ?? 2.4).toFixed(2),
     repetition_window: profile.repetition_window ?? 96,
     speaker_cfg_scale: Number(profile.speaker_cfg_scale ?? 1.0).toFixed(2),
+    seed: profile.seed ?? null,
     laci: Boolean(profile.laci),
-    controls: profile.controls || {},
+    controls: sortedControls,
+    min_chunk_words: profile.min_chunk_words ?? 48,
+    max_chunk_chars: profile.max_chunk_chars ?? 680,
     normalize_chunk_loudness: profile.normalize_chunk_loudness !== false,
     target_lufs: Number(profile.target_lufs ?? -18.0).toFixed(1),
     sentence_pause_ms: profile.sentence_pause_ms ?? 250,
     paragraph_pause_ms: profile.paragraph_pause_ms ?? 650,
     chapter_pause_ms: profile.chapter_pause_ms ?? 1400,
   };
-  const json = JSON.stringify(relevant);
-  let hash = 2166136261;
-  for (let i = 0; i < json.length; i++) {
-    hash ^= json.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return fnv1aHex(JSON.stringify(relevant));
 }
 
 export class ZonosBrowserEngine {
@@ -438,10 +454,24 @@ export class ZonosBrowserEngine {
       this.lastError = null;
     }
     if (modelsUrl) {
-      this.modelsUrl = modelsUrl.endsWith('/') ? modelsUrl : `${modelsUrl}/`;
+      const nextModels = modelsUrl.endsWith('/') ? modelsUrl : `${modelsUrl}/`;
+      if (nextModels !== this.modelsUrl) {
+        this.modelsUrl = nextModels;
+        if (this.mode === 'webgpu') {
+          this.ready = false;
+          this.lastError = null;
+        }
+      }
     }
     if (remoteUrl) {
-      this.remoteUrl = remoteUrl.replace(/\/+$/, '');
+      const nextRemote = remoteUrl.replace(/\/+$/, '');
+      if (nextRemote !== this.remoteUrl) {
+        this.remoteUrl = nextRemote;
+        if (this.mode === 'remote') {
+          this.ready = false;
+          this.lastError = null;
+        }
+      }
     }
     this._emitState();
   }

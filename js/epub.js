@@ -27,22 +27,41 @@ function resolveRelativePath(baseFile, href) {
   return normalizeZipPath([...baseParts, decoded].join('/'));
 }
 
-async function inflateRaw(compressedBytes) {
+const MAX_ZIP_ENTRY_BYTES = 25 * 1024 * 1024;
+const MAX_EPUB_TOTAL_UNCOMPRESSED_BYTES = 150 * 1024 * 1024;
+const ALLOWED_COVER_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+async function inflateRaw(compressedBytes, { maxBytes = MAX_ZIP_ENTRY_BYTES } = {}) {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('Tento prohlížeč nepodporuje DecompressionStream pro rozbalení EPUB archivu.');
   }
   const ds = new DecompressionStream('deflate-raw');
   const writer = ds.writable.getWriter();
-  writer.write(compressedBytes);
-  writer.close();
+  const writeDone = Promise.all([
+    writer.write(compressedBytes),
+    writer.close(),
+  ]).catch(() => {});
   const reader = ds.readable.getReader();
   const chunks = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.byteLength;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Rozbalená položka EPUBu překračuje maximální povolenou velikost.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    await writeDone;
   }
   const out = new Uint8Array(total);
   let offset = 0;
@@ -59,11 +78,15 @@ export class ZipArchive {
     this.view = new DataView(arrayBuffer);
     this.entries = new Map();
     this.lowerIndex = new Map();
+    this.totalUncompressedRead = 0;
     this._parseCentralDirectory();
   }
 
   _parseCentralDirectory() {
     const len = this.bytes.byteLength;
+    if (len < 22) {
+      throw new Error('Soubor není platný EPUB/ZIP archiv (chybí EOCD záznam).');
+    }
     const minPos = Math.max(0, len - 65557);
     let eocdPos = -1;
     for (let i = len - 22; i >= minPos; i--) {
@@ -78,6 +101,9 @@ export class ZipArchive {
 
     const totalEntries = this.view.getUint16(eocdPos + 10, true);
     const cdOffset = this.view.getUint32(eocdPos + 16, true);
+    if (cdOffset >= len) {
+      throw new Error('Poškozený centrální adresář ZIP archivu.');
+    }
     let ptr = cdOffset;
 
     for (let i = 0; i < totalEntries && ptr + 46 <= len; i++) {
@@ -90,6 +116,10 @@ export class ZipArchive {
       const extraLen = this.view.getUint16(ptr + 30, true);
       const commentLen = this.view.getUint16(ptr + 32, true);
       const localHeaderOffset = this.view.getUint32(ptr + 42, true);
+      const nextPtr = ptr + 46 + nameLen + extraLen + commentLen;
+      if (ptr + 46 + nameLen > len || nextPtr > len) {
+        throw new Error('Poškozený záznam centrálního adresáře EPUB archivu.');
+      }
 
       const rawName = TEXT_DECODER.decode(this.bytes.subarray(ptr + 46, ptr + 46 + nameLen));
       const name = normalizeZipPath(rawName);
@@ -98,7 +128,7 @@ export class ZipArchive {
         this.entries.set(name, entry);
         this.lowerIndex.set(name.toLowerCase(), entry);
       }
-      ptr += 46 + nameLen + extraLen + commentLen;
+      ptr = nextPtr;
     }
   }
 
@@ -107,20 +137,40 @@ export class ZipArchive {
     return this.entries.get(norm) || this.lowerIndex.get(norm.toLowerCase()) || null;
   }
 
-  async readBytes(path) {
+  async readBytes(path, { maxBytes = MAX_ZIP_ENTRY_BYTES } = {}) {
     const entry = this.findEntry(path);
     if (!entry) return null;
+    const len = this.bytes.byteLength;
     const lho = entry.localHeaderOffset;
-    if (this.view.getUint32(lho, true) !== 0x04034b50) {
+    if (lho < 0 || lho + 30 > len || this.view.getUint32(lho, true) !== 0x04034b50) {
       throw new Error(`Poškozená hlavička souboru v EPUBu: ${entry.name}`);
     }
     const nameLen = this.view.getUint16(lho + 26, true);
     const extraLen = this.view.getUint16(lho + 28, true);
     const dataStart = lho + 30 + nameLen + extraLen;
+    if (dataStart > len || dataStart + entry.compressedSize > len) {
+      throw new Error(`Zkrácená data položky v EPUBu: ${entry.name}`);
+    }
+    if (entry.uncompressedSize > maxBytes && entry.uncompressedSize !== 0xffffffff) {
+      throw new Error(`Položka v EPUBu (${entry.name}) překračuje limit velikosti.`);
+    }
     const slice = this.bytes.subarray(dataStart, dataStart + entry.compressedSize);
-    if (entry.compression === 0) return slice.slice();
-    if (entry.compression === 8) return await inflateRaw(slice);
-    throw new Error(`Nepodporovaná ZIP komprese (${entry.compression}) u souboru ${entry.name}.`);
+    let out;
+    if (entry.compression === 0) {
+      if (slice.byteLength > maxBytes) {
+        throw new Error(`Položka v EPUBu (${entry.name}) překračuje limit velikosti.`);
+      }
+      out = slice.slice();
+    } else if (entry.compression === 8) {
+      out = await inflateRaw(slice, { maxBytes });
+    } else {
+      throw new Error(`Nepodporovaná ZIP komprese (${entry.compression}) u souboru ${entry.name}.`);
+    }
+    this.totalUncompressedRead += out.byteLength;
+    if (this.totalUncompressedRead > MAX_EPUB_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error('Celková rozbalená velikost EPUBu překračuje povolený limit.');
+    }
+    return out;
   }
 
   async readText(path) {
@@ -287,7 +337,7 @@ function extractChapterBlocks(xhtmlText) {
       return;
     }
 
-    if ((tag === 'div' || tag === 'section' || tag === 'td') && node.children.length === 0) {
+    if ((tag === 'div' || tag === 'section' || tag === 'td') && !hasNestedBlock(node)) {
       const text = cleanText(node.textContent);
       if (text) blocks.push({ type: 'p', tag: 'p', text });
       return;
@@ -372,11 +422,14 @@ export async function parseEpubBuffer(arrayBuffer, fallbackFilename = 'kniha.epu
       (it) => it.mediaType.startsWith('image/') && /cover/i.test(it.href)
     );
   }
-  if (coverItem && coverItem.mediaType.startsWith('image/')) {
+  if (coverItem && ALLOWED_COVER_MIME_TYPES.has(coverItem.mediaType)) {
     try {
-      const imgBytes = await zip.readBytes(coverItem.fullPath);
-      if (imgBytes && imgBytes.byteLength < 2_500_000) {
-        coverDataUrl = bytesToDataUrl(imgBytes, coverItem.mediaType);
+      const entry = zip.findEntry(coverItem.fullPath);
+      if (entry && (entry.uncompressedSize === 0xffffffff || entry.uncompressedSize < 2_500_000)) {
+        const imgBytes = await zip.readBytes(coverItem.fullPath, { maxBytes: 2_500_000 });
+        if (imgBytes && imgBytes.byteLength < 2_500_000) {
+          coverDataUrl = bytesToDataUrl(imgBytes, coverItem.mediaType);
+        }
       }
     } catch {
       /* ignore optional cover error */

@@ -17,6 +17,16 @@ import { createSilentKeepAliveWavUrl, processChunkAudio } from './audio-norm.js'
 import { getCachedChunkAudio, makeAudioCacheKey, putCachedChunkAudio } from './storage.js';
 import { computeProfileSignature } from './zonos-engine.js';
 
+function _hashTextShort(text) {
+  const str = String(text || '');
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
 function _extractCachedAudio(record) {
   if (!record) return null;
   if (record.audioBuffer) {
@@ -73,6 +83,8 @@ export class AudiobookPlayer {
     this._inFlightMap = new Map(); // cacheKey -> Promise<ArrayBuffer>
     this._sessionToken = 0;
     this._abortController = null;
+    this._lookaheadAbortController = null;
+    this._lookaheadToken = 0;
     this._wakeLock = null;
     this._unlocked = false;
     this._activePlaybackReady = false;
@@ -154,8 +166,8 @@ export class AudiobookPlayer {
     const artwork = [];
     if (this.book.coverDataUrl) {
       artwork.push({ src: this.book.coverDataUrl, sizes: '512x512' });
-    } else {
-      artwork.push({ src: new URL('./icons/icon.svg', location.href).href, sizes: '512x512', type: 'image/svg+xml' });
+    } else if (typeof location !== 'undefined') {
+      artwork.push({ src: new URL('./icons/icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' });
     }
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -248,16 +260,23 @@ export class AudiobookPlayer {
   unlockAudioFromGesture() {
     if (this._unlocked) return;
     try {
-      this.keepaliveAudio.play().then(() => {
-        if (!this.playing) this.keepaliveAudio.pause();
-      }).catch(() => {});
-      if (!this.mainAudio.src) {
+      this.keepaliveAudio
+        .play()
+        .then(() => {
+          this._unlocked = true;
+          if (!this.playing) this.keepaliveAudio.pause();
+        })
+        .catch(() => {});
+      if (!this.mainAudio.src && !this.playing) {
         this.mainAudio.src = this.keepaliveUrl;
-        this.mainAudio.play().then(() => {
-          if (!this._activePlaybackReady) this.mainAudio.pause();
-        }).catch(() => {});
+        this.mainAudio
+          .play()
+          .then(() => {
+            this._unlocked = true;
+            if (!this._activePlaybackReady && !this.playing) this.mainAudio.pause();
+          })
+          .catch(() => {});
       }
-      this._unlocked = true;
     } catch {
       /* ignore */
     }
@@ -272,12 +291,29 @@ export class AudiobookPlayer {
 
   setContext({ book, chapterIndex, chunks, chunkIndex = 0, profile }) {
     const changedChapter = !this.book || this.book.id !== book?.id || this.chapterIndex !== chapterIndex;
+    const prevSig = this.profile ? computeProfileSignature(this.profile) : '';
+    const nextSig = profile ? computeProfileSignature(profile) : '';
+    const changedProfile = prevSig !== nextSig;
+    const nextChunks = chunks || [];
+    const changedChunks =
+      this.chunks.length !== nextChunks.length ||
+      this.chunks.some((ck, idx) => (ck?.normalizedText || '') !== (nextChunks[idx]?.normalizedText || ''));
+
+    if ((changedChapter || changedProfile || changedChunks) && this.prebufferingChapter) {
+      this.cancelPrebuffer();
+    }
     this.book = book;
     this.chapterIndex = chapterIndex;
-    this.chunks = chunks || [];
+    this.chunks = nextChunks;
     this.chunkIndex = Math.max(0, Math.min(chunkIndex, Math.max(0, this.chunks.length - 1)));
     this.profile = profile;
     if (changedChapter) {
+      this._updateMediaMetadata();
+    } else if ((changedProfile || changedChunks) && this.playing) {
+      this._cancelLookahead();
+      if (this._activePlaybackReady) {
+        this._pumpLookahead(this._sessionToken, this.chunkIndex);
+      }
       this._updateMediaMetadata();
     }
   }
@@ -290,12 +326,17 @@ export class AudiobookPlayer {
     }
   }
 
+  _chunkCacheKey(targetChunkIndex, sig = computeProfileSignature(this.profile)) {
+    const chunk = this.chunks[targetChunkIndex];
+    const th = chunk?.normalizedText ? _hashTextShort(chunk.normalizedText) : '';
+    return makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig, th);
+  }
+
   async isChunkCached(targetChunkIndex) {
     if (!this.book || !this.profile || targetChunkIndex < 0 || targetChunkIndex >= this.chunks.length) {
       return false;
     }
-    const sig = computeProfileSignature(this.profile);
-    const cacheKey = makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig);
+    const cacheKey = this._chunkCacheKey(targetChunkIndex);
     const cached = await getCachedChunkAudio(cacheKey);
     return Boolean(_extractCachedAudio(cached));
   }
@@ -304,9 +345,12 @@ export class AudiobookPlayer {
     if (!this.book || !this.profile || targetChunkIndex < 0 || targetChunkIndex >= this.chunks.length) {
       return null;
     }
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     const chunk = this.chunks[targetChunkIndex];
     const sig = computeProfileSignature(this.profile);
-    const cacheKey = makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig);
+    const cacheKey = this._chunkCacheKey(targetChunkIndex, sig);
 
     const cached = await getCachedChunkAudio(cacheKey);
     const hit = _extractCachedAudio(cached);
@@ -314,65 +358,121 @@ export class AudiobookPlayer {
       return hit;
     }
 
-    if (this._inFlightMap.has(cacheKey)) {
-      return this._inFlightMap.get(cacheKey);
+    let entry = this._inFlightMap.get(cacheKey);
+    if (!entry) {
+      const ctrl = new AbortController();
+      const promise = (async () => {
+        this.synthesizing = true;
+        this._emit('synth-start', { chunkIndex: targetChunkIndex, totalChunks: this.chunks.length });
+        try {
+          const { wavBuffer: rawWav, warnings } = await this.zonos.synthesizeWav(
+            chunk.normalizedText,
+            this.profile,
+            {
+              bookLanguage: this.book.language || 'cs',
+              signal: ctrl.signal,
+            }
+          );
+
+          const isLastInChapter = targetChunkIndex === this.chunks.length - 1;
+          const pauseAfterMs = isLastInChapter
+            ? Number(this.profile.chapter_pause_ms ?? 1400)
+            : chunk.endsParagraph
+              ? Number(this.profile.paragraph_pause_ms ?? 650)
+              : Number(this.profile.sentence_pause_ms ?? 250);
+
+          const processed = processChunkAudio(rawWav, {
+            normalizeLoudness: this.profile.normalize_chunk_loudness !== false,
+            targetLufs: Number(this.profile.target_lufs ?? -18.0),
+            pauseAfterMs,
+            format: 'mp3',
+          });
+
+          await putCachedChunkAudio({
+            key: cacheKey,
+            bookId: this.book.id,
+            chapterIndex: this.chapterIndex,
+            chunkIndex: targetChunkIndex,
+            profileSig: sig,
+            audioBuffer: processed.audioBuffer,
+            mimeType: processed.mimeType,
+            durationSec: processed.durationSec,
+          });
+
+          this._emit('chunk-cached', {
+            chunkIndex: targetChunkIndex,
+            warnings,
+          });
+          return {
+            buffer: processed.audioBuffer,
+            mimeType: processed.mimeType,
+          };
+        } finally {
+          this._inFlightMap.delete(cacheKey);
+          this.synthesizing = this._inFlightMap.size > 0;
+          this._emit('synth-end', { chunkIndex: targetChunkIndex });
+        }
+      })();
+      entry = { promise, ctrl, waiters: 0 };
+      this._inFlightMap.set(cacheKey, entry);
     }
 
-    const promise = (async () => {
-      this.synthesizing = true;
-      this._emit('synth-start', { chunkIndex: targetChunkIndex, totalChunks: this.chunks.length });
-      try {
-        const { wavBuffer: rawWav, warnings } = await this.zonos.synthesizeWav(
-          chunk.normalizedText,
-          this.profile,
-          {
-            bookLanguage: this.book.language || 'cs',
-            signal,
-          }
-        );
-
-        const isLastInChapter = targetChunkIndex === this.chunks.length - 1;
-        const pauseAfterMs = isLastInChapter
-          ? Number(this.profile.chapter_pause_ms ?? 1400)
-          : chunk.endsParagraph
-            ? Number(this.profile.paragraph_pause_ms ?? 650)
-            : Number(this.profile.sentence_pause_ms ?? 250);
-
-        const processed = processChunkAudio(rawWav, {
-          normalizeLoudness: this.profile.normalize_chunk_loudness !== false,
-          targetLufs: Number(this.profile.target_lufs ?? -18.0),
-          pauseAfterMs,
-          format: 'mp3',
-        });
-
-        await putCachedChunkAudio({
-          key: cacheKey,
-          bookId: this.book.id,
-          chapterIndex: this.chapterIndex,
-          chunkIndex: targetChunkIndex,
-          profileSig: sig,
-          audioBuffer: processed.audioBuffer,
-          mimeType: processed.mimeType,
-          durationSec: processed.durationSec,
-        });
-
-        this._emit('chunk-cached', {
-          chunkIndex: targetChunkIndex,
-          warnings,
-        });
-        return {
-          buffer: processed.audioBuffer,
-          mimeType: processed.mimeType,
-        };
-      } finally {
+    entry.waiters += 1;
+    let cleaned = false;
+    const detach = () => {
+      if (cleaned) return;
+      cleaned = true;
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      if (entry.waiters === 0) {
         this._inFlightMap.delete(cacheKey);
-        this.synthesizing = this._inFlightMap.size > 0;
-        this._emit('synth-end', { chunkIndex: targetChunkIndex });
+        entry.ctrl.abort();
       }
-    })();
+    };
 
-    this._inFlightMap.set(cacheKey, promise);
-    return promise;
+    if (!signal) {
+      try {
+        return await entry.promise;
+      } finally {
+        detach();
+      }
+    }
+
+    return await new Promise((resolve, reject) => {
+      const cleanupListener = () => {
+        if (typeof signal.removeEventListener === 'function') {
+          signal.removeEventListener('abort', onAbort);
+        }
+      };
+      const onAbort = () => {
+        detach();
+        reject(new DOMException('The operation was aborted.', 'AbortError'));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      if (typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      entry.promise.then(
+        (res) => {
+          cleanupListener();
+          if (!cleaned) {
+            cleaned = true;
+            entry.waiters = Math.max(0, entry.waiters - 1);
+          }
+          resolve(res);
+        },
+        (err) => {
+          cleanupListener();
+          if (!cleaned) {
+            cleaned = true;
+            entry.waiters = Math.max(0, entry.waiters - 1);
+          }
+          reject(err);
+        }
+      );
+    });
   }
 
   async ensureChunkWav(targetChunkIndex, opts = {}) {
@@ -380,15 +480,25 @@ export class AudiobookPlayer {
     return audio?.buffer || null;
   }
 
+  _cancelLookahead() {
+    this._lookaheadToken += 1;
+    this._lookaheadAbortController?.abort();
+    this._lookaheadAbortController = null;
+  }
+
   async _pumpLookahead(token, startFromChunk) {
+    this._cancelLookahead();
+    const lookaheadToken = this._lookaheadToken;
+    const ctrl = new AbortController();
+    this._lookaheadAbortController = ctrl;
     const end = Math.min(this.chunks.length, startFromChunk + 1 + this.lookaheadCount);
     for (let idx = startFromChunk + 1; idx < end; idx++) {
-      if (token !== this._sessionToken || !this.playing) return;
+      if (token !== this._sessionToken || lookaheadToken !== this._lookaheadToken || !this.playing) return;
       try {
         const wasCached = await this.isChunkCached(idx);
-        await this.ensureChunkWav(idx, { signal: this._abortController?.signal });
+        await this.ensureChunkWav(idx, { signal: ctrl.signal });
         if (!wasCached && this.synthCooldownMs > 0 && idx + 1 < end) {
-          await this._sleepAbortable(this.synthCooldownMs, this._abortController?.signal);
+          await this._sleepAbortable(this.synthCooldownMs, ctrl.signal);
         }
       } catch (err) {
         if (err?.name === 'AbortError') return;
@@ -411,13 +521,19 @@ export class AudiobookPlayer {
       specificChunkIndex === null &&
       !this.playing &&
       this._currentBlobUrl &&
-      this._loadedChunkKey === `${this.book.id}:${this.chapterIndex}:${this.chunkIndex}:${computeProfileSignature(this.profile)}` &&
+      this._loadedChunkKey === this._chunkCacheKey(this.chunkIndex) &&
       this.mainAudio.currentTime > 0 &&
       !this.mainAudio.ended
     ) {
       this.playing = true;
       this.keepaliveAudio.play().catch(() => {});
-      await this.mainAudio.play();
+      try {
+        await this.mainAudio.play();
+      } catch (err) {
+        this.pause();
+        this._emit('error', { message: err?.message || String(err) });
+        return;
+      }
       this._activePlaybackReady = true;
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
       this._acquireWakeLock();
@@ -431,6 +547,7 @@ export class AudiobookPlayer {
     const token = this._sessionToken;
     this._abortController?.abort();
     this._abortController = new AbortController();
+    this._cancelLookahead();
 
     this.playing = true;
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
@@ -453,6 +570,7 @@ export class AudiobookPlayer {
     });
 
     try {
+      const activeCacheKey = this._chunkCacheKey(this.chunkIndex);
       const audio = await this.ensureChunkAudio(this.chunkIndex, {
         signal: this._abortController?.signal,
       });
@@ -468,12 +586,21 @@ export class AudiobookPlayer {
       this._currentBlobUrl = URL.createObjectURL(
         new Blob([audio.buffer], { type: audio.mimeType || 'audio/mpeg' })
       );
-      this._loadedChunkKey = `${this.book.id}:${this.chapterIndex}:${this.chunkIndex}:${computeProfileSignature(this.profile)}`;
+      this._loadedChunkKey = activeCacheKey;
 
       this.mainAudio.src = this._currentBlobUrl;
       this.mainAudio.preservesPitch = true;
       this.mainAudio.playbackRate = this.playbackRate;
       await this.mainAudio.play();
+      if (token !== this._sessionToken || !this.playing) {
+        this._switchingSrc = false;
+        try {
+          this.mainAudio.pause();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       this._activePlaybackReady = true;
       this._switchingSrc = false;
       this._updateMediaPositionState();
@@ -503,6 +630,9 @@ export class AudiobookPlayer {
     this.playing = false;
     this._activePlaybackReady = false;
     this._sessionToken += 1;
+    this._abortController?.abort();
+    this._abortController = null;
+    this._cancelLookahead();
     try {
       this.mainAudio.pause();
     } catch {
@@ -569,17 +699,27 @@ export class AudiobookPlayer {
     this._prebufferAbort = ctrl;
     await this._acquireWakeLock();
 
+    let doneCount = 0;
     try {
-      for (let i = 0; i < this.chunks.length; i++) {
-        if (ctrl.signal.aborted) break;
-        onProgress?.({ done: i, total: this.chunks.length });
-        const wasCached = await this.isChunkCached(i);
-        await this.ensureChunkWav(i, { signal: ctrl.signal });
-        if (!wasCached && this.synthCooldownMs > 0 && i + 1 < this.chunks.length && !ctrl.signal.aborted) {
-          await this._sleepAbortable(this.synthCooldownMs, ctrl.signal);
+      try {
+        for (let i = 0; i < this.chunks.length; i++) {
+          if (ctrl.signal.aborted) break;
+          onProgress?.({ done: i, total: this.chunks.length });
+          const wasCached = await this.isChunkCached(i);
+          await this.ensureChunkWav(i, { signal: ctrl.signal });
+          doneCount = i + 1;
+          if (!wasCached && this.synthCooldownMs > 0 && i + 1 < this.chunks.length && !ctrl.signal.aborted) {
+            await this._sleepAbortable(this.synthCooldownMs, ctrl.signal);
+          }
         }
+      } catch (err) {
+        if (err?.name !== 'AbortError') throw err;
       }
-      onProgress?.({ done: this.chunks.length, total: this.chunks.length, completed: !ctrl.signal.aborted });
+      if (ctrl.signal.aborted) {
+        onProgress?.({ done: doneCount, total: this.chunks.length, completed: false, aborted: true });
+      } else {
+        onProgress?.({ done: this.chunks.length, total: this.chunks.length, completed: true, aborted: false });
+      }
     } finally {
       this.prebufferingChapter = false;
       this._prebufferAbort = null;

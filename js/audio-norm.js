@@ -14,9 +14,11 @@ export function isMp3EncoderAvailable() {
 export function decodeWavPcm(arrayBuffer) {
   const view = new DataView(arrayBuffer);
   if (arrayBuffer.byteLength < 44 || view.getUint32(0, false) !== 0x52494646) {
-    // Raw float32 PCM fallback
+    // Raw float32 PCM fallback (aligned to 4-byte float32 elements)
+    const alignedBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 4);
+    const copy = new Uint8Array(arrayBuffer, 0, alignedBytes).slice();
     return {
-      samples: new Float32Array(arrayBuffer),
+      samples: new Float32Array(copy.buffer),
       sampleRate: DEFAULT_SAMPLE_RATE,
     };
   }
@@ -33,6 +35,7 @@ export function decodeWavPcm(arrayBuffer) {
     const chunkSize = view.getUint32(offset + 4, true);
     if (chunkId === 0x666d7420) {
       // 'fmt '
+      if (offset + 24 > arrayBuffer.byteLength) break;
       audioFormat = view.getUint16(offset + 8, true);
       numChannels = view.getUint16(offset + 10, true);
       sampleRate = view.getUint32(offset + 12, true);
@@ -46,8 +49,12 @@ export function decodeWavPcm(arrayBuffer) {
     offset += 8 + chunkSize + (chunkSize & 1);
   }
 
-  const bytesPerSample = bitsPerSample >> 3;
-  const frameCount = Math.floor(dataLen / (bytesPerSample * numChannels));
+  if (numChannels <= 0 || bitsPerSample <= 0 || sampleRate <= 0 || dataLen <= 0) {
+    return { samples: new Float32Array(0), sampleRate: sampleRate > 0 ? sampleRate : DEFAULT_SAMPLE_RATE };
+  }
+
+  const bytesPerSample = Math.max(1, bitsPerSample >> 3);
+  const frameCount = Math.max(0, Math.floor(dataLen / (bytesPerSample * numChannels)));
   const mono = new Float32Array(frameCount);
 
   if (audioFormat === 3 && bitsPerSample === 32) {
@@ -55,6 +62,33 @@ export function decodeWavPcm(arrayBuffer) {
       let sum = 0;
       for (let c = 0; c < numChannels; c++) {
         sum += view.getFloat32(dataStart + (i * numChannels + c) * 4, true);
+      }
+      mono[i] = sum / numChannels;
+    }
+  } else if (bitsPerSample === 8) {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < numChannels; c++) {
+        sum += (view.getUint8(dataStart + i * numChannels + c) - 128) / 128.0;
+      }
+      mono[i] = sum / numChannels;
+    }
+  } else if (bitsPerSample === 24) {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < numChannels; c++) {
+        const pos = dataStart + (i * numChannels + c) * 3;
+        let val = view.getUint8(pos) | (view.getUint8(pos + 1) << 8) | (view.getUint8(pos + 2) << 16);
+        if (val & 0x800000) val |= ~0xffffff;
+        sum += val / 8388608.0;
+      }
+      mono[i] = sum / numChannels;
+    }
+  } else if (bitsPerSample === 32) {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < numChannels; c++) {
+        sum += view.getInt32(dataStart + (i * numChannels + c) * 4, true) / 2147483648.0;
       }
       mono[i] = sum / numChannels;
     }

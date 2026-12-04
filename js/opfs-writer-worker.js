@@ -7,7 +7,15 @@ let accessHandle = null;
 let activeFilename = null;
 let writeOffset = 0;
 
-self.onmessage = async (event) => {
+let queue = Promise.resolve();
+
+self.onmessage = (event) => {
+  queue = queue
+    .then(() => handleMessage(event))
+    .catch(() => {});
+};
+
+async function handleMessage(event) {
   const msg = event.data || {};
   const { id, type } = msg;
   try {
