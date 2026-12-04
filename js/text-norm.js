@@ -446,6 +446,17 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function matchCaseLike(source, target) {
+  if (!source || !target) return target;
+  if (source.length > 1 && source === source.toUpperCase() && source !== source.toLowerCase()) {
+    return target.toUpperCase();
+  }
+  if (source[0] === source[0].toUpperCase() && source[0] !== source[0].toLowerCase()) {
+    return target[0].toUpperCase() + target.slice(1);
+  }
+  return target;
+}
+
 export function applyCustomDictionary(text, entries, language, stage) {
   if (!text || !Array.isArray(entries) || !entries.length) return text;
   const normLang = resolveZonosLanguage(language);
@@ -464,12 +475,17 @@ export function applyCustomDictionary(text, entries, language, stage) {
         rx = new RegExp(entry.pattern, flags);
       } else if (entry.match_type === 'phrase') {
         rx = new RegExp(escapeRegExp(entry.pattern), flags);
+      } else if (entry.match_type === 'prefix') {
+        const escaped = escapeRegExp(entry.pattern);
+        const prefixBoundary = /^[\p{L}\p{N}_]/u.test(entry.pattern) ? '(?<![\\p{L}\\p{N}_])' : '';
+        rx = new RegExp(`${prefixBoundary}${escaped}`, flags);
       } else {
         // Unicode word boundary (letters/digits)
         const escaped = escapeRegExp(entry.pattern);
         rx = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, flags);
       }
       const rawRepl = entry.replacement ?? '';
+      const preserveCase = entry.match_type === 'prefix' && !entry.case_sensitive;
       if (rawRepl.includes('{{') || rawRepl.includes('\\L')) {
         out = out.replace(rx, (fullMatch, ...args) => {
           let rendered = rawRepl
@@ -477,7 +493,7 @@ export function applyCustomDictionary(text, entries, language, stage) {
               const grp = grpStr !== undefined ? Number(grpStr) : 0;
               const val = grp === 0 ? fullMatch : typeof args[grp - 1] === 'string' ? args[grp - 1] : '';
               if (op === 'lower') return val.toLowerCase();
-              if (op === 'upper') return val.toUpperCase();
+              if (op === 'upper') return val.upper ? val.upper() : val.toUpperCase();
               return val ? val[0].toUpperCase() + val.slice(1).toLowerCase() : '';
             })
             .replaceAll('\\L\\g<0>', fullMatch.toLowerCase())
@@ -485,6 +501,8 @@ export function applyCustomDictionary(text, entries, language, stage) {
             .replaceAll('\\L$0', fullMatch.toLowerCase());
           return rendered;
         });
+      } else if (preserveCase) {
+        out = out.replace(rx, (fullMatch) => matchCaseLike(fullMatch, rawRepl));
       } else {
         out = out.replace(rx, rawRepl);
       }
@@ -495,7 +513,7 @@ export function applyCustomDictionary(text, entries, language, stage) {
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
-const VALID_DICT_MATCH_TYPES = new Set(['word', 'phrase', 'regex']);
+const VALID_DICT_MATCH_TYPES = new Set(['word', 'prefix', 'phrase', 'regex']);
 const VALID_DICT_STAGES = new Set(['before_norm', 'after_norm']);
 
 function generateDictEntryId() {

@@ -152,5 +152,27 @@
     "stage": "before_norm",
     "enabled": false,
     "note": "Volitelné: rozbije anglický BPE token 'program' na české slabiky"
+  },
+  {
+    "id": "dict-default-cs-laser",
+    "pattern": "laser",
+    "replacement": "lejzr",
+    "match_type": "prefix",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Kořen slova: přepíše laser, lasery, laseru, laserem, laserový…"
+  },
+  {
+    "id": "dict-default-cs-phaser",
+    "pattern": "phaser",
+    "replacement": "fejzr",
+    "match_type": "prefix",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Kořen slova: přepíše phaser, phasery, phaseru, phaserem, phaserový…"
   }
 ]
