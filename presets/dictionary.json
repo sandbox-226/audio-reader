@@ -174,5 +174,27 @@
     "stage": "before_norm",
     "enabled": true,
     "note": "Kořen slova: přepíše phaser, phasery, phaseru, phaserem, phaserový…"
+  },
+  {
+    "id": "dict-default-cs-final-zd",
+    "pattern": "(?<=\\p{Ll})zd(?![\\p{L}\\p{N}])",
+    "replacement": "st",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Česká spodoba znělosti na konci slova: -zd -> -st (hvězd -> hvěst, hnízd -> hníst, příjezd -> příjest, brzd -> brst…)"
+  },
+  {
+    "id": "dict-default-cs-final-zhd",
+    "pattern": "(?<=\\p{Ll})žd(?![\\p{L}\\p{N}])",
+    "replacement": "št",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Česká spodoba znělosti na konci slova: -žd -> -št (vražd -> vrašt…)"
   }
 ]

@@ -356,7 +356,7 @@ export async function deleteDictionaryEntry(entryId) {
 }
 
 // ------------------------------------------------------------------ Synthesized Chunk Audio Cache
-export const AUDIO_CACHE_MAX_BYTES = 250 * 1024 * 1024; // 250 MiB (~6h of 96 kbps mono MP3)
+export const AUDIO_CACHE_MAX_BYTES = 1024 * 1024 * 1024; // 1 GiB (~24h of 96 kbps mono MP3)
 
 export function hashTextForCacheKey(text) {
   const str = String(text || '');
