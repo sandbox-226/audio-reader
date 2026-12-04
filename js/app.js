@@ -43,7 +43,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.21';
+const APP_VERSION = 'v0.1.23';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -1575,13 +1575,18 @@ async function init() {
     },
   });
 
-  const savedLookahead = await getSetting('lookaheadCount', isIOSDevice() ? 10 : 5);
+  const savedLookahead = await getSetting('lookaheadCount', 4);
   player.lookaheadCount = Number(savedLookahead);
   $('#input-lookahead').value = String(player.lookaheadCount);
 
   const savedWakeLock = await getSetting('keepScreenAwake', true);
   player.keepScreenAwake = Boolean(savedWakeLock);
   $('#chk-wake-lock').checked = player.keepScreenAwake;
+
+  const savedCooldownSec = await getSetting('synthCooldownSec', 0);
+  const clampedCooldownSec = Math.max(0, Math.min(10, Number(savedCooldownSec) || 0));
+  player.synthCooldownMs = Math.round(clampedCooldownSec * 1000);
+  $('#input-synth-cooldown').value = String(clampedCooldownSec);
 
   await refreshModelModalStats();
   renderProfileSelectors();
@@ -1847,7 +1852,7 @@ async function init() {
   });
 
   $('#input-lookahead').addEventListener('change', async (e) => {
-    const val = Math.max(1, Math.min(30, Number(e.target.value) || 6));
+    const val = Math.max(1, Math.min(30, Number(e.target.value) || 4));
     player.lookaheadCount = val;
     await setSetting('lookaheadCount', val);
   });
@@ -1855,6 +1860,14 @@ async function init() {
   $('#chk-wake-lock').addEventListener('change', async (e) => {
     player.keepScreenAwake = e.target.checked;
     await setSetting('keepScreenAwake', player.keepScreenAwake);
+  });
+
+  $('#input-synth-cooldown').addEventListener('change', async (e) => {
+    const raw = Number(e.target.value);
+    const sec = Number.isFinite(raw) ? Math.max(0, Math.min(10, raw)) : 0;
+    e.target.value = String(sec);
+    player.synthCooldownMs = Math.round(sec * 1000);
+    await setSetting('synthCooldownSec', sec);
   });
 
   // ---- Profile Modal Actions ----

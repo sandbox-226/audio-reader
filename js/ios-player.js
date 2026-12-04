@@ -48,8 +48,9 @@ export class AudiobookPlayer {
     this.synthesizing = false;
     this.prebufferingChapter = false;
     this.playbackRate = 1.0;
-    this.lookaheadCount = isIOSDevice() ? 10 : 5;
+    this.lookaheadCount = 4;
     this.keepScreenAwake = true;
+    this.synthCooldownMs = 0;
 
     this._currentBlobUrl = null;
     this._inFlightMap = new Map(); // cacheKey -> Promise<ArrayBuffer>
@@ -191,6 +192,28 @@ export class AudiobookPlayer {
     }
   }
 
+  _sleepAbortable(ms, signal = null) {
+    if (!ms || ms <= 0) return Promise.resolve();
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      let timer = null;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timer !== null) clearTimeout(timer);
+        if (signal && typeof signal.removeEventListener === 'function') {
+          signal.removeEventListener('abort', finish);
+        }
+        resolve();
+      };
+      timer = setTimeout(finish, ms);
+      if (signal && typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', finish, { once: true });
+      }
+    });
+  }
+
   async _releaseWakeLock() {
     if (this._wakeLock) {
       try {
@@ -248,6 +271,16 @@ export class AudiobookPlayer {
       this.chunks = rebuiltChunks;
       this.chunkIndex = Math.min(this.chunkIndex, Math.max(0, this.chunks.length - 1));
     }
+  }
+
+  async isChunkCached(targetChunkIndex) {
+    if (!this.book || !this.profile || targetChunkIndex < 0 || targetChunkIndex >= this.chunks.length) {
+      return false;
+    }
+    const sig = computeProfileSignature(this.profile);
+    const cacheKey = makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig);
+    const cached = await getCachedChunkAudio(cacheKey);
+    return Boolean(cached?.wavBuffer);
   }
 
   async ensureChunkWav(targetChunkIndex, { signal = null } = {}) {
@@ -324,7 +357,11 @@ export class AudiobookPlayer {
     for (let idx = startFromChunk + 1; idx < end; idx++) {
       if (token !== this._sessionToken || !this.playing) return;
       try {
+        const wasCached = await this.isChunkCached(idx);
         await this.ensureChunkWav(idx, { signal: this._abortController?.signal });
+        if (!wasCached && this.synthCooldownMs > 0 && idx + 1 < end) {
+          await this._sleepAbortable(this.synthCooldownMs, this._abortController?.signal);
+        }
       } catch (err) {
         if (err?.name === 'AbortError') return;
         console.warn('Přednačítání bloku selhalo:', err);
@@ -506,7 +543,11 @@ export class AudiobookPlayer {
       for (let i = 0; i < this.chunks.length; i++) {
         if (ctrl.signal.aborted) break;
         onProgress?.({ done: i, total: this.chunks.length });
+        const wasCached = await this.isChunkCached(i);
         await this.ensureChunkWav(i, { signal: ctrl.signal });
+        if (!wasCached && this.synthCooldownMs > 0 && i + 1 < this.chunks.length && !ctrl.signal.aborted) {
+          await this._sleepAbortable(this.synthCooldownMs, ctrl.signal);
+        }
       }
       onProgress?.({ done: this.chunks.length, total: this.chunks.length, completed: !ctrl.signal.aborted });
     } finally {
