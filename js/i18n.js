@@ -81,11 +81,11 @@ export const TRANSLATIONS = {
     'player.prebufferToastReady':
       'Celá kapitola je v cache — můžete zamknout obrazovku iPhonu/iPadu a nerušeně poslouchat!',
     'player.prebufferFailed': 'Přednačtení kapitoly selhalo.',
-    'player.exportWavBtn': '⬇ WAV kapitola',
-    'player.exportWavTitle': 'Vygeneruje a stáhne aktuální kapitolu jako WAV soubor',
-    'player.exportWavProgress': 'Generuji {current}/{total}…',
-    'player.exportWavSuccess': 'Kapitola uložena jako WAV.',
-    'player.exportWavFailed': 'Export kapitoly selhal.',
+    'player.exportMp3Btn': '⬇ MP3 kapitola',
+    'player.exportMp3Title': 'Vygeneruje a stáhne aktuální kapitolu jako MP3 soubor (nízká spotřeba RAM přes OPFS)',
+    'player.exportMp3Progress': 'Exportuji MP3 {current}/{total}…',
+    'player.exportMp3Success': 'Kapitola uložena jako MP3.',
+    'player.exportMp3Failed': 'Export kapitoly do MP3 selhal.',
     'player.bookEnded': 'Dočtena poslední kapitola knihy.',
 
     // Model & Disk Cache Dialog
@@ -373,6 +373,7 @@ export const TRANSLATIONS = {
     'library.desc':
       'Nahrané knihy i rozečtená pozice zůstávají uloženy lokálně v IndexedDB vašeho prohlížeče.',
     'library.clearAudioBtn': '🧹 Vyčistit vygenerovanou audio cache bloků',
+    'library.clearAudioBtnWithSize': '🧹 Vyčistit vygenerovanou audio cache bloků ({size})',
     'library.empty': 'V prohlížeči zatím nejsou uloženy žádné nahrané EPUB knihy.',
     'library.openBtn': 'Otevřít',
     'library.deleteBtn': 'Smazat',
@@ -463,11 +464,11 @@ export const TRANSLATIONS = {
     'player.prebufferToastReady':
       'Entire chapter is cached — you can lock your iPhone/iPad screen and listen uninterrupted!',
     'player.prebufferFailed': 'Chapter prebuffering failed.',
-    'player.exportWavBtn': '⬇ Chapter WAV',
-    'player.exportWavTitle': 'Generates and downloads the current chapter as a WAV file',
-    'player.exportWavProgress': 'Generating {current}/{total}…',
-    'player.exportWavSuccess': 'Chapter saved as WAV.',
-    'player.exportWavFailed': 'Chapter export failed.',
+    'player.exportMp3Btn': '⬇ Chapter MP3',
+    'player.exportMp3Title': 'Generates and downloads the current chapter as an MP3 file (low-RAM OPFS streaming)',
+    'player.exportMp3Progress': 'Exporting MP3 {current}/{total}…',
+    'player.exportMp3Success': 'Chapter saved as MP3.',
+    'player.exportMp3Failed': 'Chapter MP3 export failed.',
     'player.bookEnded': 'Finished the last chapter of the book.',
 
     // Model & Disk Cache Dialog
@@ -755,6 +756,7 @@ export const TRANSLATIONS = {
     'library.desc':
       'Uploaded books and reading positions stay stored locally in your browser IndexedDB.',
     'library.clearAudioBtn': '🧹 Clear generated chunk audio cache',
+    'library.clearAudioBtnWithSize': '🧹 Clear generated chunk audio cache ({size})',
     'library.empty': 'No uploaded EPUB books are saved in this browser yet.',
     'library.openBtn': 'Open',
     'library.deleteBtn': 'Delete',

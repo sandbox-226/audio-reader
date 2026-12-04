@@ -8,14 +8,31 @@
 //    drops the media playback session during micro-transitions between chunks or brief synthesis waits.
 //    As soon as the user pauses or stops, BOTH audio elements pause immediately so Lock Screen state matches.
 // 3. Lookahead Pre-Buffer Queue renders chunks ahead (default 10 chunks ahead on iOS, 5 on desktop)
-//    and stores normalized WAVs in IndexedDB ('audio_cache'). A dedicated `prebufferChapter()` mode
+//    and stores normalized 96 kbps mono MP3s in IndexedDB ('audio_cache'). A dedicated `prebufferChapter()` mode
 //    renders the whole chapter ahead (holding Screen Wake Lock while unlocked) so iOS Metal's background
 //    WebGPU restrictions never interrupt locked-screen listening!
 // 4. Full MediaSession API integration: Lock Screen / Control Center / AirPods metadata & transport controls.
 
-import { createSilentKeepAliveWavUrl, processChunkWav } from './audio-norm.js';
+import { createSilentKeepAliveWavUrl, processChunkAudio } from './audio-norm.js';
 import { getCachedChunkAudio, makeAudioCacheKey, putCachedChunkAudio } from './storage.js';
 import { computeProfileSignature } from './zonos-engine.js';
+
+function _extractCachedAudio(record) {
+  if (!record) return null;
+  if (record.audioBuffer) {
+    return {
+      buffer: record.audioBuffer,
+      mimeType: record.mimeType || 'audio/mpeg',
+    };
+  }
+  if (record.wavBuffer) {
+    return {
+      buffer: record.wavBuffer,
+      mimeType: 'audio/wav',
+    };
+  }
+  return null;
+}
 
 export function isIOSDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -280,10 +297,10 @@ export class AudiobookPlayer {
     const sig = computeProfileSignature(this.profile);
     const cacheKey = makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig);
     const cached = await getCachedChunkAudio(cacheKey);
-    return Boolean(cached?.wavBuffer);
+    return Boolean(_extractCachedAudio(cached));
   }
 
-  async ensureChunkWav(targetChunkIndex, { signal = null } = {}) {
+  async ensureChunkAudio(targetChunkIndex, { signal = null } = {}) {
     if (!this.book || !this.profile || targetChunkIndex < 0 || targetChunkIndex >= this.chunks.length) {
       return null;
     }
@@ -292,8 +309,9 @@ export class AudiobookPlayer {
     const cacheKey = makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig);
 
     const cached = await getCachedChunkAudio(cacheKey);
-    if (cached?.wavBuffer) {
-      return cached.wavBuffer;
+    const hit = _extractCachedAudio(cached);
+    if (hit) {
+      return hit;
     }
 
     if (this._inFlightMap.has(cacheKey)) {
@@ -320,10 +338,11 @@ export class AudiobookPlayer {
             ? Number(this.profile.paragraph_pause_ms ?? 650)
             : Number(this.profile.sentence_pause_ms ?? 250);
 
-        const processed = processChunkWav(rawWav, {
+        const processed = processChunkAudio(rawWav, {
           normalizeLoudness: this.profile.normalize_chunk_loudness !== false,
           targetLufs: Number(this.profile.target_lufs ?? -18.0),
           pauseAfterMs,
+          format: 'mp3',
         });
 
         await putCachedChunkAudio({
@@ -332,7 +351,8 @@ export class AudiobookPlayer {
           chapterIndex: this.chapterIndex,
           chunkIndex: targetChunkIndex,
           profileSig: sig,
-          wavBuffer: processed.wavBuffer,
+          audioBuffer: processed.audioBuffer,
+          mimeType: processed.mimeType,
           durationSec: processed.durationSec,
         });
 
@@ -340,7 +360,10 @@ export class AudiobookPlayer {
           chunkIndex: targetChunkIndex,
           warnings,
         });
-        return processed.wavBuffer;
+        return {
+          buffer: processed.audioBuffer,
+          mimeType: processed.mimeType,
+        };
       } finally {
         this._inFlightMap.delete(cacheKey);
         this.synthesizing = this._inFlightMap.size > 0;
@@ -350,6 +373,11 @@ export class AudiobookPlayer {
 
     this._inFlightMap.set(cacheKey, promise);
     return promise;
+  }
+
+  async ensureChunkWav(targetChunkIndex, opts = {}) {
+    const audio = await this.ensureChunkAudio(targetChunkIndex, opts);
+    return audio?.buffer || null;
   }
 
   async _pumpLookahead(token, startFromChunk) {
@@ -425,10 +453,10 @@ export class AudiobookPlayer {
     });
 
     try {
-      const wavBuffer = await this.ensureChunkWav(this.chunkIndex, {
+      const audio = await this.ensureChunkAudio(this.chunkIndex, {
         signal: this._abortController?.signal,
       });
-      if (token !== this._sessionToken || !this.playing || !wavBuffer) return;
+      if (token !== this._sessionToken || !this.playing || !audio?.buffer) return;
 
       // Kick off lookahead synthesis for upcoming chunks in background!
       this._pumpLookahead(token, this.chunkIndex);
@@ -437,7 +465,9 @@ export class AudiobookPlayer {
       if (this._currentBlobUrl) {
         URL.revokeObjectURL(this._currentBlobUrl);
       }
-      this._currentBlobUrl = URL.createObjectURL(new Blob([wavBuffer], { type: 'audio/wav' }));
+      this._currentBlobUrl = URL.createObjectURL(
+        new Blob([audio.buffer], { type: audio.mimeType || 'audio/mpeg' })
+      );
       this._loadedChunkKey = `${this.book.id}:${this.chapterIndex}:${this.chunkIndex}:${computeProfileSignature(this.profile)}`;
 
       this.mainAudio.src = this._currentBlobUrl;

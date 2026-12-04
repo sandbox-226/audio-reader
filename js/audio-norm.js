@@ -1,8 +1,15 @@
 // Client-side ITU-R BS.1770 K-weighted speech-gated loudness normalizer (-18.0 LUFS default),
-// soft-knee peak limiter (-1.0 dBFS), trailing pause insertion, WAV encoder/concatenator,
+// soft-knee peak limiter (-1.0 dBFS), trailing pause insertion, WAV/MP3 encoders,
 // and near-silent PCM WAV generator for iOS lock-screen audio session keep-alive.
 
+import { Mp3Encoder } from '../vendor/lamejs.js';
+
 const DEFAULT_SAMPLE_RATE = 44100;
+export const DEFAULT_MP3_BITRATE_KBPS = 96;
+
+export function isMp3EncoderAvailable() {
+  return typeof Mp3Encoder === 'function';
+}
 
 export function decodeWavPcm(arrayBuffer) {
   const view = new DataView(arrayBuffer);
@@ -183,7 +190,71 @@ export function encodeWavPcm16(samples, sampleRate = DEFAULT_SAMPLE_RATE) {
   return buffer;
 }
 
-export function processChunkWav(
+export function encodeMp3Pcm16(samples, sampleRate = DEFAULT_SAMPLE_RATE, kbps = DEFAULT_MP3_BITRATE_KBPS) {
+  if (!isMp3EncoderAvailable()) {
+    throw new Error('Mp3Encoder is not available.');
+  }
+  const numSamples = samples.length;
+  const pcm = new Int16Array(numSamples);
+  for (let i = 0; i < numSamples; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    pcm[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+  }
+
+  const encoder = new Mp3Encoder(1, sampleRate, kbps);
+  const blockSize = 1152;
+  const chunks = [];
+  let totalBytes = 0;
+
+  const pushBuf = (buf) => {
+    if (!buf || !buf.length) return;
+    const view = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    // Copy slice so subsequent encoder calls cannot overwrite internal buffers
+    const copy = new Uint8Array(view.length);
+    copy.set(view);
+    chunks.push(copy);
+    totalBytes += copy.length;
+  };
+
+  for (let i = 0; i < numSamples; i += blockSize) {
+    const slice = pcm.subarray(i, Math.min(i + blockSize, numSamples));
+    pushBuf(encoder.encodeBuffer(slice));
+  }
+  pushBuf(encoder.flush());
+
+  const out = new Uint8Array(totalBytes);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out.buffer;
+}
+
+export function stripMp3NonAudioHeaders(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+  let offset = 0;
+  // Strip optional leading ID3v2 tag
+  if (u8.length >= 10 && u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) {
+    const size =
+      ((u8[6] & 0x7f) << 21) |
+      ((u8[7] & 0x7f) << 14) |
+      ((u8[8] & 0x7f) << 7) |
+      (u8[9] & 0x7f);
+    const hasFooter = (u8[5] & 0x10) !== 0;
+    offset = 10 + size + (hasFooter ? 10 : 0);
+    if (offset >= u8.length) return new Uint8Array(0);
+  }
+  // Scan to first valid MPEG audio frame sync (11 set bits: 0xFF 0xE0)
+  for (let i = offset; i + 1 < u8.length; i++) {
+    if (u8[i] === 0xff && (u8[i + 1] & 0xe0) === 0xe0) {
+      return u8.subarray(i);
+    }
+  }
+  return u8.subarray(offset);
+}
+
+function normalizeAndPadSamples(
   rawWavBuffer,
   {
     normalizeLoudness = true,
@@ -236,8 +307,48 @@ export function processChunkWav(
   padded.set(out, 0);
 
   return {
-    wavBuffer: encodeWavPcm16(padded, sampleRate),
+    samples: padded,
+    sampleRate,
     durationSec: padded.length / sampleRate,
+  };
+}
+
+export function processChunkWav(rawWavBuffer, opts = {}) {
+  const { samples, sampleRate, durationSec } = normalizeAndPadSamples(rawWavBuffer, opts);
+  return {
+    wavBuffer: encodeWavPcm16(samples, sampleRate),
+    durationSec,
+  };
+}
+
+export function processChunkAudio(
+  rawWavBuffer,
+  {
+    normalizeLoudness = true,
+    targetLufs = -18.0,
+    pauseAfterMs = 280,
+    format = 'mp3',
+    mp3BitrateKbps = DEFAULT_MP3_BITRATE_KBPS,
+  } = {}
+) {
+  const { samples, sampleRate, durationSec } = normalizeAndPadSamples(rawWavBuffer, {
+    normalizeLoudness,
+    targetLufs,
+    pauseAfterMs,
+  });
+  if (format === 'mp3' && isMp3EncoderAvailable()) {
+    return {
+      audioBuffer: encodeMp3Pcm16(samples, sampleRate, mp3BitrateKbps),
+      mimeType: 'audio/mpeg',
+      durationSec,
+      sampleRate,
+    };
+  }
+  return {
+    audioBuffer: encodeWavPcm16(samples, sampleRate),
+    mimeType: 'audio/wav',
+    durationSec,
+    sampleRate,
   };
 }
 

@@ -19,9 +19,11 @@ Samostatná statická webová aplikace (čisté ES moduly bez nutnosti build kro
   - **Nedostatek volného úložiště (< 65 MiB) nebo chybějící předpočítaná data:** automaticky se použije záložní vestavěný hlas.
 - **Export a import uživatelského slovníku výslovnosti (`JSON`):** Pravidla výslovnosti lze jedním kliknutím exportovat jako `dictionary.json` nebo naimportovat v režimu sloučení či nahrazení všeho (kompatibilní s `data/dictionary.json` ze studia).
 - **Aktualizace potažením dolů (Pull-to-Refresh):** V režimu aplikace na ploše (iOS PWA) stačí na začátku stránky potáhnout prstem shora dolů — vymaže se cache aplikačního shellu, obnoví se Service Worker a načte nejnovější verze aplikace ze sítě (stažené váhy modelu i knihy zůstanou zachovány).
-- **Nepřetržité přehrávání při zamknuté obrazovce na iOS:**
+- **Nepřetržité přehrávání při zamknuté obrazovce na iOS + úsporná MP3 cache & export:**
   - Přehrávání běží přes odemknutý `<audio playsinline>` element v režimu `AVAudioSessionCategoryPlayback` (hraje i při zapnutém tichém přepínači na boku iPhonu a pokračuje po zamknutí obrazovky) s tichým přemosťovacím kanálem mezi bloky a plnou integrací `MediaSession` (ovládání na uzamčené obrazovce i přes AirPods).
+  - Syntetizované bloky se po normalizaci rovnou komprimují do **96 kbps mono MP3** a ukládají do `IndexedDB` (~7× menší spotřeba úložiště oproti WAV) s automatickým LRU promazáváním nad 250 MiB (aktivní kapitola je vždy chráněná).
   - Tlačítko **📱 Přednačíst kapitolu (iOS zámek)** vyrenderuje celou kapitolu dopředu do `IndexedDB` (se zapnutým `WakeLock`), takže po zamknutí telefonu hraje z lokální paměti bez omezení WebGPU výpočtů na pozadí v iOS.
+  - Tlačítko **⬇ MP3 kapitola** zapisuje kapitolu po jednom bloku rovnou na disk přes **OPFS** (Origin Private File System), takže špička v RAM zůstává v jednotkách MB i u hodinových kapitol.
 
 ### Spuštění
 https://sandbox-226.github.io/audio-reader/
@@ -43,9 +45,11 @@ Standalone static web application (pure ES modules, zero build step required).
   - **Low storage (< 65 MiB) without precomputed voice data:** automatically falls back to a built-in speaker.
 - **Custom pronunciation dictionary export & import (`JSON`):** Export your pronunciation rules to `dictionary.json` or import them in merge or replace-all mode (compatible with studio `data/dictionary.json`).
 - **Pull-to-Refresh app update:** When launched from the Home Screen (iOS PWA), pull down from the top of the page to clear the app-shell cache, refresh the Service Worker, and reload the latest version from the network (cached model weights and books remain intact).
-- **Continuous iOS locked-screen playback:**
+- **Continuous iOS locked-screen playback + compact MP3 cache & export:**
   - Playback runs through an unlocked `<audio playsinline>` element in `AVAudioSessionCategoryPlayback` mode (continues through hardware mute and locked screen) with a silent keep-alive bridge between chunks and full `MediaSession` Lock Screen / AirPods controls.
+  - Synthesized chunks are compressed to **96 kbps mono MP3** before caching in `IndexedDB` (~7× smaller footprint than WAV) with automatic LRU eviction above 250 MiB (the active chapter is protected).
   - **📱 Prebuffer chapter (iOS lock)** pre-renders the entire chapter into `IndexedDB` (with `WakeLock` enabled) so locked-screen playback runs from local memory without iOS background WebGPU throttling.
+  - **⬇ Chapter MP3** streams chunks one by one directly to disk via **OPFS** (Origin Private File System), keeping peak browser RAM around ~1–2 MB even for hour-long chapters.
 
 ### Live Demo
 https://sandbox-226.github.io/audio-reader/

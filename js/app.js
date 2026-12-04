@@ -1,6 +1,7 @@
 // Main UI controller for EPUB Čtečka & ZONOS3-Mini WebGPU (GitHub Pages & iOS PWA ready).
 
-import { concatenateWavBuffers, processChunkWav } from './audio-norm.js';
+import { processChunkWav } from './audio-norm.js';
+import { cleanupStaleOpfsExports, exportChapterAsMp3 } from './chapter-export.js';
 import { parseEpubBuffer } from './epub.js';
 import { applyI18nToDom, DEFAULT_UI_LOCALE, getUiLocale, setUiLocale, t } from './i18n.js';
 import { AudiobookPlayer, isIOSDevice } from './ios-player.js';
@@ -12,6 +13,7 @@ import {
   deleteBookRecord,
   deleteDictionaryEntry,
   deleteUserProfile,
+  getAudioCacheStats,
   getBookRecord,
   getSetting,
   inspectModelDiskCache,
@@ -43,7 +45,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.23';
+const APP_VERSION = 'v0.1.24';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -57,8 +59,11 @@ const SHELL_RELOAD_ASSETS = [
   './js/epub.js',
   './js/text-norm.js',
   './js/audio-norm.js',
+  './js/chapter-export.js',
+  './js/opfs-writer-worker.js',
   './js/zonos-engine.js',
   './js/ios-player.js',
+  './vendor/lamejs.js',
 ];
 
 const STEERING_CONTROL_GROUPS = [
@@ -1323,8 +1328,23 @@ function renderDictionaryList() {
   }
 }
 
+async function refreshAudioCacheClearButtonLabel() {
+  const btn = $('#btn-clear-audio-cache');
+  if (!btn) return;
+  try {
+    const { totalBytes } = await getAudioCacheStats();
+    btn.textContent =
+      totalBytes > 0
+        ? t('library.clearAudioBtnWithSize', { size: formatBytes(totalBytes) })
+        : t('library.clearAudioBtn');
+  } catch {
+    btn.textContent = t('library.clearAudioBtn');
+  }
+}
+
 // ------------------------------------------------------------------ Saved Books Library Modal
 async function renderLibraryModal() {
+  await refreshAudioCacheClearButtonLabel();
   const list = $('#library-list');
   const books = await listBookSummaries();
   list.innerHTML = '';
@@ -1454,9 +1474,9 @@ async function applyUiLanguage(langCode, { persist = true, refreshStats = true }
   if (preBtn && !player?.prebufferingChapter) {
     preBtn.textContent = t('player.prebufferBtn');
   }
-  const wavBtn = $('#btn-export-chapter-wav');
-  if (wavBtn && !wavBtn.disabled) {
-    wavBtn.textContent = t('player.exportWavBtn');
+  const mp3Btn = $('#btn-export-chapter-mp3');
+  if (mp3Btn && !mp3Btn.disabled) {
+    mp3Btn.textContent = t('player.exportMp3Btn');
   }
 
   if (state.profiles.length) {
@@ -1494,6 +1514,7 @@ async function init() {
 
   const savedUiLang = await getSetting('uiLang', DEFAULT_UI_LOCALE);
   await applyUiLanguage(savedUiLang, { persist: false, refreshStats: false });
+  cleanupStaleOpfsExports().catch(() => {});
 
   // Restore user preferences
   const savedTheme = await getSetting('theme', 'sepia');
@@ -1760,35 +1781,45 @@ async function init() {
     }
   });
 
-  $('#btn-export-chapter-wav').addEventListener('click', async () => {
+  let activeExportUrl = null;
+  let activeExportCleanup = null;
+
+  $('#btn-export-chapter-mp3').addEventListener('click', async () => {
     if (!state.book || !state.chunks.length) return;
-    const btn = $('#btn-export-chapter-wav');
+    const btn = $('#btn-export-chapter-mp3');
     btn.disabled = true;
     try {
-      const buffers = [];
-      for (let i = 0; i < state.chunks.length; i++) {
-        btn.textContent = t('player.exportWavProgress', {
-          current: i + 1,
-          total: state.chunks.length,
-        });
-        const wav = await player.ensureChunkWav(i);
-        if (wav) buffers.push(wav);
+      if (activeExportUrl) {
+        URL.revokeObjectURL(activeExportUrl);
+        activeExportUrl = null;
       }
-      const joined = concatenateWavBuffers(buffers);
-      const blob = new Blob([joined], { type: 'audio/wav' });
-      const url = URL.createObjectURL(blob);
+      if (activeExportCleanup) {
+        await activeExportCleanup().catch(() => {});
+        activeExportCleanup = null;
+      }
+
+      const { file, cleanup } = await exportChapterAsMp3({
+        totalChunks: state.chunks.length,
+        getChunkAudio: (i) => player.ensureChunkAudio(i),
+        onProgress: ({ current, total }) => {
+          btn.textContent = t('player.exportMp3Progress', { current, total });
+        },
+      });
+      activeExportCleanup = cleanup;
+      const url = URL.createObjectURL(file);
+      activeExportUrl = url;
       const a = document.createElement('a');
       const chTitle = state.book.chapters[state.chapterIndex].title.replace(/[^\p{L}\p{N}_-]+/gu, '_');
       a.href = url;
-      a.download = `${String(state.chapterIndex + 1).padStart(2, '0')}_${chTitle}.wav`;
+      a.download = `${String(state.chapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
       a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-      toast(t('player.exportWavSuccess'), 'ok');
+      await refreshChapterCacheBadge();
+      toast(t('player.exportMp3Success'), 'ok');
     } catch (err) {
-      toast(err?.message || t('player.exportWavFailed'), 'error');
+      toast(err?.message || t('player.exportMp3Failed'), 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = t('player.exportWavBtn');
+      btn.textContent = t('player.exportMp3Btn');
     }
   });
 
@@ -2360,6 +2391,7 @@ async function init() {
   $('#btn-clear-audio-cache').addEventListener('click', async () => {
     await clearAllAudioCache();
     await refreshChapterCacheBadge();
+    await refreshAudioCacheClearButtonLabel();
     toast(t('library.audioCacheCleared'));
   });
 }

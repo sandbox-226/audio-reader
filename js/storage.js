@@ -240,27 +240,185 @@ export async function deleteDictionaryEntry(entryId) {
 }
 
 // ------------------------------------------------------------------ Synthesized Chunk Audio Cache
+export const AUDIO_CACHE_MAX_BYTES = 250 * 1024 * 1024; // 250 MiB (~6h of 96 kbps mono MP3)
+
 export function makeAudioCacheKey(bookId, chapterIndex, chunkIndex, profileSig) {
   return `${bookId}::ch${chapterIndex}::ck${chunkIndex}::${profileSig}`;
+}
+
+export function extractCachedAudio(record) {
+  if (!record) return null;
+  if (record.audioBuffer) {
+    return {
+      buffer: record.audioBuffer,
+      mimeType: record.mimeType || 'audio/mpeg',
+      durationSec: record.durationSec || 0,
+    };
+  }
+  if (record.wavBuffer) {
+    return {
+      buffer: record.wavBuffer,
+      mimeType: 'audio/wav',
+      durationSec: record.durationSec || 0,
+    };
+  }
+  return null;
+}
+
+function getRecordByteLength(rec) {
+  if (!rec) return 0;
+  if (typeof rec.byteLength === 'number' && rec.byteLength >= 0) return rec.byteLength;
+  return rec.audioBuffer?.byteLength || rec.wavBuffer?.byteLength || 0;
 }
 
 export async function getCachedChunkAudio(key) {
   return (await txReq('audio_cache', 'readonly', (s) => s.get(key))) || null;
 }
 
-export async function putCachedChunkAudio({ key, bookId, chapterIndex, chunkIndex, profileSig, wavBuffer, durationSec }) {
-  await txReq('audio_cache', 'readwrite', (s) =>
-    s.put({
-      key,
-      bookId,
-      chapterIndex,
-      chunkIndex,
-      profileSig,
-      wavBuffer,
-      durationSec,
-      createdAt: Date.now(),
-    })
-  );
+export async function getAudioCacheStats() {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('audio_cache', 'readonly');
+    const store = tx.objectStore('audio_cache');
+    let count = 0;
+    let totalBytes = 0;
+    if (typeof store.openCursor !== 'function') {
+      resolve({ count: 0, totalBytes: 0 });
+      return;
+    }
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (cursor) {
+        count += 1;
+        totalBytes += getRecordByteLength(cursor.value);
+        cursor.continue();
+      }
+    };
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => resolve({ count, totalBytes });
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function pruneAudioCache({
+  maxBytes = AUDIO_CACHE_MAX_BYTES,
+  targetFreeBytes = 0,
+  protectBookId = null,
+  protectChapterIndex = null,
+} = {}) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('audio_cache', 'readwrite');
+    const store = tx.objectStore('audio_cache');
+    if (typeof store.index !== 'function') {
+      resolve({ evictedCount: 0, freedBytes: 0, remainingBytes: 0 });
+      return;
+    }
+    const idx = store.index('createdAt');
+    const entries = [];
+    let totalBytes = 0;
+    let evictedCount = 0;
+    let freedBytes = 0;
+
+    const req = idx.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (cursor) {
+        const rec = cursor.value;
+        const bytes = getRecordByteLength(rec);
+        const isProtected =
+          protectBookId !== null &&
+          rec?.bookId === protectBookId &&
+          (protectChapterIndex === null || rec?.chapterIndex === protectChapterIndex);
+        totalBytes += bytes;
+        entries.push({ key: cursor.primaryKey ?? rec?.key, bytes, protected: isProtected });
+        cursor.continue();
+        return;
+      }
+
+      const overLimit = Math.max(0, totalBytes - maxBytes);
+      const bytesToFree = Math.max(overLimit, targetFreeBytes);
+      if (bytesToFree > 0) {
+        for (const entry of entries) {
+          if (freedBytes >= bytesToFree) break;
+          if (entry.protected || entry.key === undefined) continue;
+          store.delete(entry.key);
+          freedBytes += entry.bytes;
+          evictedCount += 1;
+        }
+      }
+    };
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () =>
+      resolve({
+        evictedCount,
+        freedBytes,
+        remainingBytes: Math.max(0, totalBytes - freedBytes),
+      });
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function putCachedChunkAudio({
+  key,
+  bookId,
+  chapterIndex,
+  chunkIndex,
+  profileSig,
+  audioBuffer = null,
+  wavBuffer = null,
+  mimeType = null,
+  durationSec = 0,
+  maxCacheBytes = AUDIO_CACHE_MAX_BYTES,
+}) {
+  const buf = audioBuffer || wavBuffer;
+  const mime = mimeType || (audioBuffer ? 'audio/mpeg' : 'audio/wav');
+  const byteLength = buf?.byteLength || 0;
+
+  const writeRecord = () =>
+    txReq('audio_cache', 'readwrite', (s) =>
+      s.put({
+        key,
+        bookId,
+        chapterIndex,
+        chunkIndex,
+        profileSig,
+        audioBuffer: buf,
+        mimeType: mime,
+        durationSec,
+        byteLength,
+        createdAt: Date.now(),
+      })
+    );
+
+  try {
+    await writeRecord();
+  } catch (err) {
+    if (err?.name === 'QuotaExceededError') {
+      await pruneAudioCache({
+        maxBytes: Math.floor(maxCacheBytes / 2),
+        targetFreeBytes: Math.max(byteLength * 4, 16 * 1024 * 1024),
+        protectBookId: bookId,
+        protectChapterIndex: chapterIndex,
+      }).catch(() => {});
+      await writeRecord();
+    } else {
+      throw err;
+    }
+  }
+
+  if (typeof maxCacheBytes === 'number' && maxCacheBytes >= 0) {
+    try {
+      await pruneAudioCache({
+        maxBytes: maxCacheBytes,
+        protectBookId: bookId,
+        protectChapterIndex: chapterIndex,
+      });
+    } catch {
+      /* ignore best-effort pruning failure */
+    }
+  }
 }
 
 export async function countChapterCachedChunks(bookId, chapterIndex, totalChunks, profileSig) {
@@ -268,7 +426,7 @@ export async function countChapterCachedChunks(bookId, chapterIndex, totalChunks
   for (let i = 0; i < totalChunks; i++) {
     const k = makeAudioCacheKey(bookId, chapterIndex, i, profileSig);
     const hit = await getCachedChunkAudio(k);
-    if (hit?.wavBuffer) count++;
+    if (extractCachedAudio(hit)) count++;
   }
   return count;
 }
