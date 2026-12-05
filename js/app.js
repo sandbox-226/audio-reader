@@ -28,10 +28,13 @@ import {
   saveDictionaryEntry,
   saveUserProfile,
   setSetting,
+  syncDictionaryEntriesFromRemote,
   updateBookProgress,
 } from './storage.js';
 import {
   buildChapterChunks,
+  inferRegexCaseSensitive,
+  mergeDictionaryWithRemote,
   normalizeTextForTts,
   parseImportedDictionaryJson,
   serializeDictionaryForExport,
@@ -47,7 +50,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -3159,6 +3162,47 @@ async function init() {
     toast(t('profiles.dictExportedToast', { count: exportList.length }), 'ok');
   });
 
+  $('#btn-sync-dict').addEventListener('click', async () => {
+    const btn = $('#btn-sync-dict');
+    btn.disabled = true;
+    btn.textContent = t('profiles.dictSyncLoading');
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl && typeof setTimeout === 'function' ? setTimeout(() => ctrl.abort(), 8000) : null;
+    try {
+      const fetchOpts = { cache: 'no-store' };
+      if (ctrl) fetchOpts.signal = ctrl.signal;
+      const res = await fetch(`./presets/dictionary.json?_chk=${Date.now()}`, fetchOpts);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const remoteEntries = parseImportedDictionaryJson(await res.text(), []);
+      if (!remoteEntries.length) {
+        throw new Error(t('profiles.dictImportEmpty'));
+      }
+      const plan = mergeDictionaryWithRemote(state.dictionary, remoteEntries);
+      await syncDictionaryEntriesFromRemote(plan.entriesToSave, plan.supersededIds);
+      state.dictionary = await loadDictionaryWithPresets();
+      renderDictionaryList();
+      await applyDictionaryChange();
+      toast(
+        t('profiles.dictSyncedToast', {
+          added: plan.added,
+          updated: plan.updated,
+          kept: plan.kept,
+        }),
+        'ok'
+      );
+    } catch (err) {
+      toast(t('profiles.dictSyncFailed', { msg: err?.message || err }), 'error');
+    } finally {
+      if (timer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(timer);
+      }
+      btn.disabled = false;
+      btn.textContent = t('profiles.dictSyncBtn');
+    }
+  });
+
   $('#btn-import-dict').addEventListener('click', () => $('#file-dict-json').click());
   $('#file-dict-json').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -3204,9 +3248,10 @@ async function init() {
     const replacement = $('#dict-replacement').value;
     const matchType = $('#dict-match-type').value;
     if (!pattern) return;
+    const caseSensitive = matchType === 'regex' ? inferRegexCaseSensitive(pattern) : false;
     if (matchType === 'regex') {
       try {
-        validateSafeRegexPattern(pattern, false);
+        validateSafeRegexPattern(pattern, caseSensitive);
       } catch (err) {
         toast(err?.message || String(err), 'error');
         return;
@@ -3216,7 +3261,7 @@ async function init() {
       pattern,
       replacement,
       match_type: matchType,
-      case_sensitive: false,
+      case_sensitive: caseSensitive,
       language: '*',
       stage: 'before_norm',
       enabled: true,

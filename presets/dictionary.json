@@ -1,14 +1,14 @@
 [
   {
     "id": "dict-default-allcaps-lower",
-    "pattern": "(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){5,}(?![\\p{L}\\p{N}])",
+    "pattern": "(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){4,}(?![\\p{L}\\p{N}])",
     "replacement": "{{lower}}",
     "match_type": "regex",
     "case_sensitive": true,
     "language": "*",
     "stage": "before_norm",
     "enabled": true,
-    "note": "Slovo s více než 4 velkými písmeny převede na malá (např. STANICE -> stanice, USA zůstane)"
+    "note": "Slovo s více než 3 velkými písmeny převede na malá (např. STANICE -> stanice, USA zůstane)"
   },
   {
     "id": "dict-default-dne",

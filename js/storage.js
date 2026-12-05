@@ -326,6 +326,34 @@ export async function saveDictionaryEntries(entries) {
   return items;
 }
 
+export async function syncDictionaryEntriesFromRemote(entries, supersededIds = []) {
+  const presets = await fetchPresetDictionary();
+  const presetIds = new Set(presets.map((p) => p?.id).filter(Boolean));
+  const items = (Array.isArray(entries) ? entries : []).map((entry) => {
+    const item = {
+      ...entry,
+      id: entry?.id || makeStorageDictId(),
+    };
+    delete item._deleted;
+    return item;
+  });
+  const writtenIds = new Set(items.map((e) => e.id));
+  await txReq('dictionary', 'readwrite', (s) => {
+    for (const oldId of Array.isArray(supersededIds) ? supersededIds : []) {
+      if (!oldId || writtenIds.has(oldId)) continue;
+      if (presetIds.has(oldId)) {
+        s.put({ id: oldId, _deleted: true });
+      } else {
+        s.delete(oldId);
+      }
+    }
+    for (const item of items) {
+      s.put(item);
+    }
+  });
+  return items;
+}
+
 export async function replaceDictionaryEntries(entries) {
   const presets = await fetchPresetDictionary();
   const items = (Array.isArray(entries) ? entries : []).map((entry) => {

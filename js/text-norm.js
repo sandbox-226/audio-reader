@@ -459,11 +459,48 @@ function matchCaseLike(source, target) {
 
 const MAX_REGEX_PATTERN_LENGTH = 500;
 const DEFAULT_LINEAR_ALLCAPS_PATTERN =
-  '(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){5,}(?![\\p{L}\\p{N}])';
+  '(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){4,}(?![\\p{L}\\p{N}])';
 const LEGACY_ALLCAPS_PATTERNS = new Set([
   '(?<![\\p{L}\\p{N}])\\p{L}*(?:\\p{Lu}\\p{L}*){3,}(?![\\p{L}\\p{N}])',
   '(?<![\\p{L}\\p{N}])\\p{L}*(?:\\p{Lu}\\p{L}*){5,}(?![\\p{L}\\p{N}])',
 ]);
+
+export function inferRegexCaseSensitive(pattern) {
+  return /\\p\{L[ult]\}|\[[^\]]*A-Z/.test(String(pattern || ''));
+}
+
+function isDisjointLinearQuantifiedGroup(innerBody, caseSensitive) {
+  // Strip optional group header like ?: in (?:...)
+  const body = String(innerBody || '').replace(/^\?[a-zA-Z-]*:/, '');
+  if (!body) return false;
+
+  // Case-sensitive uppercase prefix followed exclusively by non-uppercase letters (e.g. \p{Lu}[\p{Ll}\p{Lt}\p{Lm}\p{Lo}]*)
+  if (caseSensitive) {
+    if (
+      /^\\p\{Lu\}(?:\\p\{Ll\}|\[(?:\\p\{L[ltmo]\})+\])(?:[*+?]?|\{\d+(?:,\d*)?\})$/.test(body) ||
+      /^\[A-Z(?:[ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ]+)?\]\[a-z(?:[áčďéěíňóřšťúůýž]+)?\](?:[*+?]?|\{\d+(?:,\d*)?\})$/.test(body)
+    ) {
+      return true;
+    }
+  }
+
+  // Whitespace prefix followed by non-whitespace (linear regardless of case sensitivity)
+  if (/^\\s(?:\\S|\[\^[^\]]*\\s[^\]]*\])(?:[*+?]?|\{\d+(?:,\d*)?\})$/.test(body)) {
+    return true;
+  }
+
+  // Single non-alphanumeric delimiter followed by negated character class excluding that delimiter
+  const delimMatch = body.match(/^(?:\\([^\w\s])|([^\\()[\]{}|^$.*+?a-zA-Z0-9\s]))\[\^([^\]]+)\](?:[*+?]?|\{\d+(?:,\d*)?\})$/);
+  if (delimMatch) {
+    const delim = delimMatch[1] || delimMatch[2];
+    const negContent = delimMatch[3];
+    if (negContent.includes(delim)) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 export function validateSafeRegexPattern(pattern, caseSensitive = false) {
   const src = String(pattern || '');
@@ -474,9 +511,6 @@ export function validateSafeRegexPattern(pattern, caseSensitive = false) {
     throw new Error(`Regulární výraz je příliš dlouhý (max ${MAX_REGEX_PATTERN_LENGTH} znaků).`);
   }
   new RegExp(src, caseSensitive ? 'gu' : 'giu');
-  if (src === DEFAULT_LINEAR_ALLCAPS_PATTERN) {
-    return src;
-  }
   if (/(?<!\\)(?:[+*]|\{\d+,\d*\})\s*(?:[+*]|\{\d+,)/.test(src)) {
     throw new Error(`Regulární výraz "${src}" obsahuje nebezpečné vnořené kvantifikátory.`);
   }
@@ -517,7 +551,7 @@ export function validateSafeRegexPattern(pattern, caseSensitive = false) {
               break;
             }
           }
-          if (hasInnerQuant) {
+          if (hasInnerQuant && !isDisjointLinearQuantifiedGroup(inner, caseSensitive)) {
             throw new Error(`Regulární výraz "${src}" obsahuje vnořené kvantifikátory (riziko ReDoS).`);
           }
         }
@@ -733,6 +767,61 @@ export function parseImportedDictionaryJson(rawInput, existingEntries = []) {
   }
 
   return Array.from(byId.values());
+}
+
+export function mergeDictionaryWithRemote(localEntries, remoteEntries) {
+  const localById = new Map();
+  const localBySig = new Map();
+  if (Array.isArray(localEntries)) {
+    for (const ex of localEntries) {
+      if (!ex || ex._deleted || typeof ex.pattern !== 'string' || !ex.pattern.trim().length) continue;
+      if (ex.id) {
+        localById.set(ex.id, ex);
+        localBySig.set(dictEntrySignature(ex), ex);
+      }
+    }
+  }
+
+  const matchedLocalIds = new Set();
+  const supersededIds = [];
+  let added = 0;
+  let updated = 0;
+  const list = Array.isArray(remoteEntries) ? remoteEntries : [];
+
+  for (const remote of list) {
+    if (!remote || typeof remote !== 'object') continue;
+    if (remote.id && localById.has(remote.id)) {
+      matchedLocalIds.add(remote.id);
+      updated += 1;
+    } else {
+      const sigMatch = localBySig.get(dictEntrySignature(remote));
+      if (sigMatch) {
+        matchedLocalIds.add(sigMatch.id);
+        if (sigMatch.id !== remote.id) {
+          supersededIds.push(sigMatch.id);
+        }
+        updated += 1;
+      } else {
+        added += 1;
+      }
+    }
+  }
+
+  let kept = 0;
+  for (const id of localById.keys()) {
+    if (!matchedLocalIds.has(id)) {
+      kept += 1;
+    }
+  }
+
+  return {
+    entriesToSave: list,
+    supersededIds,
+    added,
+    updated,
+    kept,
+    totalRemote: list.length,
+  };
 }
 
 export function normalizeTextForTts(text, { language = 'cs', useTextNorm = true, useCustomDict = true, dictionary = [] } = {}) {

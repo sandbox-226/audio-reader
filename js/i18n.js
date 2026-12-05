@@ -251,6 +251,13 @@ export const TRANSLATIONS = {
     'profiles.dictImportedReplaceToast': 'Slovník nahrazen: načteno {count} pravidel.',
     'profiles.dictImportEmpty': 'Soubor neobsahuje žádná pravidla slovníku.',
     'profiles.dictImportInvalid': 'Neplatný JSON slovníku: {msg}',
+    'profiles.dictSyncBtn': '🔄 Z GitHubu',
+    'profiles.dictSyncTitle':
+      'Aktualizovat slovník z GitHubu (přepíše existující pravidla, doplní nová a vaše vlastní navíc zachová)',
+    'profiles.dictSyncLoading': '⏳ Aktualizuji…',
+    'profiles.dictSyncedToast':
+      'Slovník aktualizován z GitHubu: {added} nových, {updated} přepsáno, {kept} vlastních zachováno.',
+    'profiles.dictSyncFailed': 'Aktualizace slovníku z GitHubu selhala: {msg}',
     'profiles.preStatusEmb': 'Předpočítaný embedding (192D · ~1 kB, 0 MB VRAM navíc)',
     'profiles.preStatusRef': 'Předpočítaná reference ({frames} framů, 0 MB VRAM navíc)',
     'profiles.preStatusSampleSuffix': ' · vzorek: {filename}',
@@ -642,6 +649,13 @@ export const TRANSLATIONS = {
     'profiles.dictImportedReplaceToast': 'Dictionary replaced: loaded {count} rules.',
     'profiles.dictImportEmpty': 'File contains no dictionary rules.',
     'profiles.dictImportInvalid': 'Invalid dictionary JSON: {msg}',
+    'profiles.dictSyncBtn': '🔄 Sync GitHub',
+    'profiles.dictSyncTitle':
+      'Update dictionary from GitHub (overwrites existing rules, adds new ones, keeps your extra local rules)',
+    'profiles.dictSyncLoading': '⏳ Syncing…',
+    'profiles.dictSyncedToast':
+      'Dictionary synced from GitHub: {added} added, {updated} overwritten, {kept} local kept.',
+    'profiles.dictSyncFailed': 'GitHub dictionary update failed: {msg}',
     'profiles.preStatusEmb': 'Precomputed embedding (192D · ~1 KB, 0 MB extra VRAM)',
     'profiles.preStatusRef': 'Precomputed reference ({frames} frames, 0 MB extra VRAM)',
     'profiles.preStatusSampleSuffix': ' · sample: {filename}',

@@ -60,7 +60,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `dictionary` | Custom pronunciation & replacement rules | Initial rules are loaded from [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above 1 GiB** (~24 hours of 96 kbps mono MP3; the active chapter is protected during cleanup). |
 | **IndexedDB** | `settings` | Active profile, font size, theme, model mode, URLs, lookahead, cooldown, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.2` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-1.3` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; automatically deleted once downloaded or aborted. |
 | **localStorage** | `uiLocale` | Interface language (`cs` / `en`) | Instant language selection on page load. |
@@ -306,7 +306,7 @@ Located at the bottom of the **`🎙 Voices`** dialog. Fixes abbreviations, fore
 2. **Inflected loanwords (`Word stem (inflections)` / `prefix`):** Unlike English, Czech attaches case endings (*laser, lasery, laseru, laserem, laserový…*), so `Whole word` alone would miss inflected forms. A **`prefix`** rule matches **only at the start of a word**, rewrites the stem, and **preserves the Czech ending**:
    * Example: `laser → lejzr` (`prefix`) turns `laser → lejzr`, `lasery → lejzry`, and `laserovým → lejzrovým`, while leaving `blaser` (where `laser` is not at the start) untouched.
    * Built-in `phaser → fejzr` works the same way (`phaserem → fejzrem`).
-3. **Czech word-final devoicing (`Regex`):** Bare Czech words ending in `-zd` (like `hvězd`, spoken *hvěst*) or `-žd` (`vražd`, spoken *vrašt*) almost always appear in training data with a vowel ending (*hvězda, hvězdách, hvězdech*). On bare final `-zd`, the model sometimes hallucinates a trailing vowel suffix (*"hvězdech"*). The built-in `-zd → -st` and `-žd → -št` rules fix only the word ending without altering inflected forms or uppercase acronyms (`ČEZD`).
+3. **Czech word-final devoicing (`Regex`):** Bare Czech words ending in `-zd` (like `hvězd`, spoken *hvěst*) or `-žd` (`vražd`, spoken *vrašt*) almost always appear in training data with a vowel ending (*hvězda, hvězdách, hvězdech*). On bare final `-zd`, the model sometimes hallucinates a trailing vowel suffix (*"hvězdech"*). The built-in `-zd → -st` and `-žd → -št` rules fix only the word ending without altering inflected forms or uppercase acronyms (`CZD`).
 4. **Long ALLCAPS words (`{{lower}}`):** Prevents shouting/uppercase words from being spelled out letter-by-letter (`STANICE → stanice`) while keeping short acronyms (`USA`, `NATO`) intact.
 
 > [!TIP]
@@ -318,8 +318,9 @@ Located at the bottom of the **`🎙 Voices`** dialog. Fixes abbreviations, fore
 * **`Phrase` (`phrase`)** — replaces exact multi-word phrases or arbitrary substrings.
 * **`Regex` (`regex`)** — advanced Unicode regular expression. Every pattern is validated by a **ReDoS safety guard** before saving so unsafe nested quantifiers cannot freeze the browser.
 
-### Managing Rules, Import & Export
+### Managing Rules, GitHub Sync, Import & Export
 * You can use **`{{lower}}`** in the replacement field to lowercase matched words; every rule can be **toggled immediately with its checkbox** or deleted via **`✕`**.
+* **`🔄 Sync GitHub`** — fetches the latest `presets/dictionary.json` directly from the network (bypassing cache): **overwrites** matching existing rules, **adds** new rules (including re-adding previously deleted defaults), and **keeps all your extra local custom rules untouched**.
 * **`📤 Export JSON`** — downloads your dictionary as `dictionary.json` for backup or sharing between devices.
 * **`📥 Import JSON`** — controlled by the selector next to it:
   * **`Import: Merge`** — adds new entries and updates matching existing IDs/patterns.

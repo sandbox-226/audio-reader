@@ -60,7 +60,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **IndexedDB** | `dictionary` | Pravidla uživatelského slovníku výslovnosti | Výchozí pravidla se načtou z [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad 1 GiB** (cca 24 hodin 96 kbps mono MP3; aktuální kapitola je při promazávání chráněná). |
 | **IndexedDB** | `settings` | Aktivní profil, velikost písma, motiv, režim modelu, URL, lookahead, cooldown, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-1.2` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **Cache Storage** | `epub-zonos-shell-1.3` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
 | **localStorage** | `uiLocale` | Jazyk uživatelského rozhraní (`cs` / `en`) | Okamžité načtení jazyka při startu. |
@@ -306,7 +306,7 @@ Model **ZONOS3-Mini** nepoužívá externí český fonetický slovník (nečte 
 2. **Přejatá slova se skloňováním (`Kořen slova (pády)` / `prefix`):** V češtině nestačí nahradit jen základní tvar slovem `Celé slovo`, protože se mění pádové koncovky (*laser, lasery, laseru, laserem, laserový, laserovým…*). Pravidlo typu **`Kořen slova (pády)` (`prefix`)** hledá **pouze na začátku slova** (nikoli uprostřed), přepíše samotný kmen a **ponechá původní českou koncovku**:
    * Příklad: `laser → lejzr` (`prefix`) přepíše `laser → lejzr`, `lasery → lejzry`, `laserovým → lejzrovým`, ale slovo `blaser` (kde je `laser` až uprostřed) zůstane beze změny.
    * Stejně funguje např. `phaser → fejzr` (`phaserem → fejzrem`) nebo libovolná cizí jména a zkratky s českými příponami.
-3. **Spodoba znělosti na konci slova (`Regex`):** Čeština ztrácí znělost na konci slova (`hvězd` se čte *hvěst*, `příjezd` jako *příjest*). Protože model zná z tréninku kombinaci písmen `z + d` téměř vždy jen s následující samohláskou (*hvězda, hvězdě, hvězdách, hvězdech*), občas na holém konci slova koncovku sám „domyslí“ (*„hvězdech“*). Výchozí regex pravidla `-zd → -st` a `-žd → -št` přepíšou jen konec slova, zatímco skloňované tvary (*hvězda, hvězdách, vraždy*) ani zkratky (`ČEZD`) nezmění.
+3. **Spodoba znělosti na konci slova (`Regex`):** Čeština ztrácí znělost na konci slova (`hvězd` se čte *hvěst*, `příjezd` jako *příjest*). Protože model zná z tréninku kombinaci písmen `z + d` téměř vždy jen s následující samohláskou (*hvězda, hvězdě, hvězdách, hvězdech*), občas na holém konci slova koncovku sám „domyslí“ (*„hvězdech“*). Výchozí regex pravidla `-zd → -st` a `-žd → -št` přepíšou jen konec slova, zatímco skloňované tvary (*hvězda, hvězdách, vraždy*) ani zkratky (`CZD`) nezmění.
 4. **Dlouhá slova psaná velkými písmeny (`{{lower}}`):** Model má sklon dlouhá slova velkými písmeny hláskovat. Pravidlo s `{{lower}}` převede např. `STANICE → stanice`, zatímco krátké zkratky (`USA`, `NATO`) zůstanou nedotčené.
 
 > [!TIP]
@@ -318,8 +318,9 @@ Model **ZONOS3-Mini** nepoužívá externí český fonetický slovník (nečte 
 * **`Fráze` (`phrase`)** — nahradí přesnou víceslovnou frázi nebo libovolný úsek textu.
 * **`Regex` (`regex`)** — pokročilé vzorové pravidlo (regulární výraz). Každý vzor před uložením projde **bezpečnostní kontrolou proti ReDoS**, aby nevhodný výraz nezpůsobil zaseknutí prohlížeče.
 
-### Správa pravidel, import a export slovníku
+### Správa pravidel, aktualizace z GitHubu, import a export slovníku
 * V náhradě lze použít značku **`{{lower}}`** pro převod shody na malá písmena; každé pravidlo lze kdykoli **zaškrtávátkem zapnout/vypnout** nebo tlačítkem **`✕`** smazat.
+* **`🔄 Z GitHubu`** — stáhne nejnovější `presets/dictionary.json` přímo ze sítě (mimo cache): **přepíše** odpovídající existující pravidla, **doplní** nová (včetně případně dříve smazaných výchozích pravidel) a **všechna vaše vlastní pravidla navíc ponechá beze změny**.
 * **`📤 Export JSON`** — stáhne celý slovník jako soubor `dictionary.json` (záloha nebo sdílení mezi zařízeními).
 * **`📥 Import JSON`** — podle volby vedle tlačítka:
   * **`Import: Sloučit`** — přidá nová pravidla a existující se stejným ID nebo stejným vzorem aktualizuje.
