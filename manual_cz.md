@@ -60,7 +60,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **IndexedDB** | `dictionary` | Pravidla uživatelského slovníku výslovnosti | Výchozí pravidla se načtou z [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad 1 GiB** (cca 24 hodin 96 kbps mono MP3; aktuální kapitola je při promazávání chráněná). |
 | **IndexedDB** | `settings` | Aktivní profil, velikost písma, motiv, režim modelu, URL, lookahead, cooldown, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-v0.1.26` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **Cache Storage** | `epub-zonos-shell-v0.1.27` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
 | **localStorage** | `uiLocale` | Jazyk uživatelského rozhraní (`cs` / `en`) | Okamžité načtení jazyka při startu. |
@@ -112,7 +112,7 @@ Spodní lišta přehrávače se zobrazí po otevření knihy (nebo ukázkové ka
 * **Rychlý výběr hlasu (rozbalovací seznam)** — okamžitě přepne aktivní hlasový profil; pokud přehrávání běží, krátce pauzne, přepočítá kapitolu na stejný odstavec a **hned plynule pokračuje novým hlasem**.
 * **Rychlost přehrávání (`0,85×` až `1,5×`)** — zrychlí nebo zpomalí řeč při zachování přirozené výšky hlasu (není nutné bloky znovu generovat).
 
-### `📱 Přednačíst kapitolu (zámek)`
+### `📱 Přednačíst kapitolu`
 * Projde celou aktuální kapitolu od prvního bloku po poslední a vše uloží jako MP3 do mezipaměti prohlížeče (`audio_cache`).
 * Během přednačítání drží zapnutý **Wake Lock** (aby se nezhasl displej před dokončením) a dodržuje případnou nastavenou **pauzu mezi generováním bloků (cooldown)**.
 * **Proč je to klíčové na mobilu (iPhone / iPad / Android):** Telefony po zamknutí obrazovky omezují grafický čip na pozadí, takže „živé“ generování hlasu by se po pár vteřinách zastavilo. Když kapitolu předem přednačtete při odemčeném displeji, přehrávač pak po zamknutí čte už jen hotové MP3 z paměti telefonu, udržuje aktivní zvukovou relaci pomocí tichého pomocného zvuku (`keepalive`) a podporuje ovládání ze zamčené obrazovky i ze sluchátek (Play/Pause, další/předchozí blok, skok o ±10 s).
@@ -366,7 +366,7 @@ Přeměna textu na zvuk v prohlížeči probíhá v těchto pěti krocích:
 * Spouštěním z plochy získáte režim na celou obrazovku a stabilnější trvalé úložiště.
 
 ### Tipy pro plynulý poslech a šetření baterie
-1. **Před zamknutím obrazovky** klepněte v přehrávači na **`📱 Přednačíst kapitolu (zámek)`** a počkejte, až se celá kapitola uloží do mezipaměti.
+1. **Před zamknutím obrazovky** klepněte v přehrávači na **`📱 Přednačíst kapitolu`** a počkejte, až se celá kapitola uloží do mezipaměti.
 2. Pokud se telefon při delším generování zahřívá, otevřete **Model ZONOS3-Mini** a nastavte **Pauza mezi generováním bloků do cache** na **`2` až `6 s`**.
 3. Pro **klonování vlastního hlasu na mobilu** připravte profil na počítači (`⚡ Předpočítat embedding` nebo `🎯 Předpočítat referenci`), vyexportujte jej (`📤 Export JSON`) a v mobilu pouze naimportujte (`📥 Import JSON`).
 
@@ -396,7 +396,7 @@ Přeměna textu na zvuk v prohlížeči probíhá v těchto pěti krocích:
 | **Lookahead** | „Čtení dopředu.“ Zatímco posloucháte aktuální odstavec, počítač či mobil už potichu chystá několik dalších úseků dopředu, abyste mezi větami neslyšeli čekání. |
 | **Cooldown (pauza mezi bloky)** | Krátký odpočinek (např. 2–6 sekund) mezi výrobou dalších bloků na pozadí. Pomáhá mobilu chladnout a šetří baterii. |
 | **Wake Lock** | Zámek proti zhasnutí obrazovky — po dobu generování nebo přehrávání řekne mobilu, aby sám nezamkl displej a nepřerušil práci. |
-| **Přednačtení kapitoly (prebuffer)** | Tlačítko `📱 Přednačíst kapitolu (zámek)` nechá telefon vygenerovat celou kapitolu do zásoby předem. Pak můžete mobil zamknout, dát do kapsy a poslouchat jako běžnou MP3 audioknihu. |
+| **Přednačtení kapitoly (prebuffer)** | Tlačítko `📱 Přednačíst kapitolu` nechá telefon vygenerovat celou kapitolu do zásoby předem. Pak můžete mobil zamknout, dát do kapsy a poslouchat jako běžnou MP3 audioknihu. |
 | **Keepalive & MediaSession** | Techniky, díky kterým prohlížeč na iPhonu a Androidu nevypne přehrávání po zamknutí displeje a zobrazí tlačítka Play/Pause a název kapitoly přímo na zamykací obrazovce i na sluchátkách. |
 | **Klonování hlasu** | Schopnost modelu číst knihu hlasem podobným krátké zvukové nahrávce (např. vašemu vlastnímu hlasu nebo ukázce herce). |
 | **Speaker embedding (192D) vs Referenční prefix** | Dva způsoby, jak si model „zapamatuje“ naklonovaný hlas. **Embedding** je maličký 1 KB otisk charakteru hlasu (jde snadno upravovat posuvníky a šetří paměť, ideální na mobil). **Referenční prefix** je mnohem detailnější zápis z nahrávky (nejvěrnější, ale náročný na výpočet z WAVu na silném počítači). |

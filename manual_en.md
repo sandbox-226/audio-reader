@@ -60,7 +60,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `dictionary` | Custom pronunciation & replacement rules | Initial rules are loaded from [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above 1 GiB** (~24 hours of 96 kbps mono MP3; the active chapter is protected during cleanup). |
 | **IndexedDB** | `settings` | Active profile, font size, theme, model mode, URLs, lookahead, cooldown, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-v0.1.26` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-v0.1.27` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; automatically deleted once downloaded or aborted. |
 | **localStorage** | `uiLocale` | Interface language (`cs` / `en`) | Instant language selection on page load. |
@@ -112,7 +112,7 @@ The bottom player bar appears once a book (or sample chapter) is open:
 * **Quick voice selector** — switches the active voice profile immediately; if playback is running, it briefly pauses, rebuilds the chapter around the same paragraph, and **automatically resumes with the new voice**.
 * **Playback speed (`0.85×` to `1.5×`)** — adjusts playback rate in the browser while preserving natural vocal pitch (`preservesPitch = true`), without regenerating cached chunks.
 
-### `📱 Prebuffer chapter (lock)`
+### `📱 Prebuffer chapter`
 * Pre-renders every chunk in the current chapter from start to finish and saves all of them as MP3 into IndexedDB (`audio_cache`).
 * Keeps **Wake Lock** active while prebuffering and honors your configured **pause between cached chunk syntheses (cooldown)**.
 * **Why this matters on iPhone / iPad / Android:** Mobile operating systems throttle background GPU/WebGPU computation as soon as the screen locks. Prebuffering the chapter while the phone is unlocked ensures locked-screen playback reads purely from pre-rendered MP3s, keeps the media session alive via a silent `keepalive` audio loop, and supports Lock Screen & headphone controls (Play/Pause, Next/Previous chunk, ±10 s seek via MediaSession API).
@@ -366,7 +366,7 @@ Text becomes audio in your browser across five stages:
 * Launching from your Home Screen gives full-screen mode and more reliable persistent storage.
 
 ### Tips for Smooth Listening & Battery Life
-1. **Before locking your phone screen**, tap **`📱 Prebuffer chapter (lock)`** on the player bar and wait until the chapter finishes caching.
+1. **Before locking your phone screen**, tap **`📱 Prebuffer chapter`** on the player bar and wait until the chapter finishes caching.
 2. If your phone gets warm during long generation, open **ZONOS3-Mini Model** and set **Pause between cached chunk syntheses** to **`2–6 s`**.
 3. For **voice cloning on mobile**, precompute the voice on a desktop (`⚡ Precompute embedding` or `🎯 Precompute reference`), click **`📤 Export JSON`**, and import that lightweight portable file on your phone (`📥 Import JSON`).
 
@@ -396,7 +396,7 @@ Text becomes audio in your browser across five stages:
 | **Lookahead** | "Reading ahead." While you listen to the current paragraph, your device quietly prepares the next few chunks in the background so playback never stutters. |
 | **Cooldown** | A short pause (e.g., 2–6 seconds) between background chunk generations to keep mobile phones cool and save battery. |
 | **Wake Lock** | Keeps your screen from auto-locking while prebuffering or playing so generation finishes uninterrupted. |
-| **Prebuffer chapter** | The `📱 Prebuffer chapter (lock)` button pre-renders an entire chapter into local MP3s so you can lock your phone, put it in your pocket, and listen smoothly. |
+| **Prebuffer chapter** | The `📱 Prebuffer chapter` button pre-renders an entire chapter into local MP3s so you can lock your phone, put it in your pocket, and listen smoothly. |
 | **Keepalive & MediaSession** | Browser audio features that keep playback alive when the screen locks and display chapter info + Play/Pause controls on your Lock Screen and headphones. |
 | **Voice Cloning** | Teaching the AI to speak in a voice matching a short audio sample (`.wav`, `.mp3`, `.m4a`). |
 | **Speaker embedding (192D) vs Reference prefix** | Two ways of saving a cloned voice. **Embedding** is a tiny ~1 KB voiceprint (editable with timbre sliders, mobile-friendly). **Reference prefix** is a richer capture (~15 KB codes, highest fidelity, heavy to extract from WAV so best precomputed on a desktop). |

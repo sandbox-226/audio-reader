@@ -1104,13 +1104,90 @@ body {
 }
 
 @media (max-width: 680px) {
+  body {
+    padding-bottom: calc(135px + env(safe-area-inset-bottom, 0px));
+  }
+  .topbar {
+    padding: calc(0.35rem + env(safe-area-inset-top, 0px)) 0.65rem 0.35rem;
+    gap: 0.32rem 0.45rem;
+  }
+  .topbar-left {
+    width: 100%;
+    flex-wrap: nowrap;
+    min-width: 0;
+    gap: 0.35rem;
+  }
+  .topbar-left .btn {
+    flex-shrink: 0;
+  }
   .book-header-title {
-    max-width: 18ch;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+  }
+  .topbar-right {
+    width: 100%;
+    gap: 0.3rem;
+  }
+  .topbar .btn-sm {
+    padding: 0.28rem 0.5rem;
+  }
+  #btn-open-model {
+    padding: 0.16rem 0.25rem;
   }
   .reader-viewport {
-    padding: 1rem 0.9rem 2.5rem;
+    padding: 0.75rem 0.85rem 2rem;
   }
   .player-bar {
-    justify-content: center;
+    padding: 0.4rem 0.65rem calc(0.4rem + env(safe-area-inset-bottom, 0px));
+    gap: 0.35rem 0.5rem;
+    justify-content: space-between;
+  }
+  .player-controls {
+    gap: 0.3rem;
+    flex-shrink: 0;
+  }
+  .player-controls .btn {
+    padding: 0.34rem 0.65rem;
+  }
+  .player-controls .btn-sm {
+    padding: 0.34rem 0.5rem;
+  }
+  .player-status {
+    align-items: flex-end;
+    text-align: right;
+    line-height: 1.2;
+    gap: 0.12rem;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .player-badges {
+    justify-content: flex-end;
+    gap: 0.25rem;
+  }
+  .player-options {
+    width: 100%;
+    gap: 0.32rem;
+  }
+  .player-options .compact-select {
+    padding: 0.28rem 0.45rem;
+  }
+  #select-profile-quick {
+    flex: 1 1 160px;
+    max-width: none;
+    min-width: 0;
+  }
+  #select-playback-rate {
+    flex: 0 0 auto;
+  }
+  .player-options .btn-sm {
+    padding: 0.28rem 0.5rem;
+    white-space: nowrap;
+  }
+  #btn-prebuffer-ios {
+    flex: 1 1 auto;
+  }
+  #btn-export-chapter-mp3 {
+    flex: 0 0 auto;
   }
 }
