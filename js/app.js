@@ -47,7 +47,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.1';
+const APP_VERSION = '1.2';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -424,7 +424,52 @@ async function hashArrayBufferHex(buffer) {
 
 // ------------------------------------------------------------------ Service Worker Registration
 let pendingAppUpdateReload = false;
+let pendingRemoteAppVersion = null;
+let notifiedUpdateVersion = null;
 let appUpdateReloading = false;
+let swUpdatePollTimer = null;
+const SW_AUTO_UPDATE_GUARD_KEY = 'epub_reader_auto_updated_to';
+const SW_AUTO_UPDATE_GUARD_MS = 120_000;
+
+function parseAppVersionFromSwSource(source) {
+  const m = String(source || '').match(/const\s+APP_VERSION\s*=\s*'([^']+)'/);
+  return m ? m[1].trim() : null;
+}
+
+function wasRecentlyAutoUpdatedTo(version) {
+  if (!version || typeof sessionStorage === 'undefined') return false;
+  try {
+    const raw = sessionStorage.getItem(SW_AUTO_UPDATE_GUARD_KEY);
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    return data?.version === version && Date.now() - Number(data?.at || 0) < SW_AUTO_UPDATE_GUARD_MS;
+  } catch {
+    return false;
+  }
+}
+
+function markAutoUpdatedTo(version) {
+  if (!version || typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(SW_AUTO_UPDATE_GUARD_KEY, JSON.stringify({ version, at: Date.now() }));
+  } catch {
+    /* ignore */
+  }
+}
+
+function clearAutoUpdateGuardIfCurrent() {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    const raw = sessionStorage.getItem(SW_AUTO_UPDATE_GUARD_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data?.version === APP_VERSION) {
+      sessionStorage.removeItem(SW_AUTO_UPDATE_GUARD_KEY);
+    }
+  } catch {
+    /* ignore */
+  }
+}
 
 function canSafelyAutoReloadApp() {
   return (
@@ -436,15 +481,92 @@ function canSafelyAutoReloadApp() {
   );
 }
 
+async function performHardAppReload() {
+  if (player?.playing) {
+    player.pause();
+  }
+
+  await clearAppShellCaches();
+
+  if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.allSettled(regs.map((r) => r.unregister()));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (typeof fetch === 'function') {
+    await Promise.allSettled(
+      SHELL_RELOAD_ASSETS.map((asset) => fetch(asset, { cache: 'reload' }).catch(() => {}))
+    );
+  }
+
+  const baseHref = location.href || `${location.origin}${location.pathname || '/'}`;
+  if (typeof location.replace === 'function') {
+    const nextUrl = new URL(baseHref);
+    if (nextUrl.searchParams && typeof nextUrl.searchParams.set === 'function') {
+      nextUrl.searchParams.set('_v', String(Date.now()));
+      location.replace(nextUrl.toString());
+    } else {
+      const sep = baseHref.includes('?') ? '&' : '?';
+      location.replace(`${baseHref}${sep}_v=${Date.now()}`);
+    }
+  } else {
+    location.reload();
+  }
+}
+
 function tryApplyPendingAppUpdate() {
   if (!pendingAppUpdateReload || appUpdateReloading) return false;
   if (!canSafelyAutoReloadApp()) return false;
   appUpdateReloading = true;
+  if (pendingRemoteAppVersion) {
+    markAutoUpdatedTo(pendingRemoteAppVersion);
+    performHardAppReload().catch(() => {
+      appUpdateReloading = false;
+      location.reload();
+    });
+    return true;
+  }
   location.reload();
   return true;
 }
 
+async function checkForRemoteVersionUpdate(reg = null) {
+  if (typeof fetch !== 'function') return { ok: false, foundUpdate: false };
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer =
+    ctrl && typeof setTimeout === 'function' ? setTimeout(() => ctrl.abort(), 5000) : null;
+  try {
+    const fetchOpts = { cache: 'no-store' };
+    if (ctrl) fetchOpts.signal = ctrl.signal;
+    const res = await fetch(`./sw.js?_chk=${Date.now()}`, fetchOpts);
+    if (!res?.ok) return { ok: false, foundUpdate: false };
+    const remoteVersion = parseAppVersionFromSwSource(await res.text());
+    if (remoteVersion && remoteVersion !== APP_VERSION && !wasRecentlyAutoUpdatedTo(remoteVersion)) {
+      pendingRemoteAppVersion = remoteVersion;
+      pendingAppUpdateReload = true;
+      reg?.update?.().catch(() => {});
+      if (!tryApplyPendingAppUpdate() && notifiedUpdateVersion !== remoteVersion) {
+        notifiedUpdateVersion = remoteVersion;
+        toast(t('sw.newVersion'), 'info');
+      }
+      return { ok: true, foundUpdate: true, remoteVersion };
+    }
+    return { ok: true, foundUpdate: false, remoteVersion };
+  } catch {
+    return { ok: false, foundUpdate: false };
+  } finally {
+    if (timer !== null && typeof clearTimeout === 'function') {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function registerServiceWorker() {
+  clearAutoUpdateGuardIfCurrent();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     try {
       let hadController = Boolean(navigator.serviceWorker.controller);
@@ -499,14 +621,32 @@ async function registerServiceWorker() {
 
       let lastUpdateCheckAt = 0;
       const SW_UPDATE_THROTTLE_MS = 30_000;
+      const SW_UPDATE_POLL_MS = 30 * 60 * 1000;
       const checkForUpdate = (force = false) => {
         const now = Date.now();
         if (!force && now - lastUpdateCheckAt < SW_UPDATE_THROTTLE_MS) return;
         lastUpdateCheckAt = now;
-        reg.update().catch(() => {});
+        const swPromise = reg.update().then(() => true, () => false);
+        const probePromise = checkForRemoteVersionUpdate(reg).then((r) => Boolean(r?.ok), () => false);
+        Promise.all([swPromise, probePromise]).then(([swOk, probeOk]) => {
+          if (!swOk && !probeOk) {
+            lastUpdateCheckAt = 0;
+          }
+        });
       };
 
       checkForUpdate(true);
+      if (typeof setInterval === 'function') {
+        if (swUpdatePollTimer !== null && typeof clearInterval === 'function') {
+          clearInterval(swUpdatePollTimer);
+        }
+        swUpdatePollTimer = setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            checkForUpdate();
+          }
+        }, SW_UPDATE_POLL_MS);
+        swUpdatePollTimer?.unref?.();
+      }
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && !tryApplyPendingAppUpdate()) {
           checkForUpdate();
@@ -546,28 +686,7 @@ async function forceReloadLatestAppVersion() {
     clearTimeout(timer);
   }
 
-  if (player?.playing) {
-    player.pause();
-  }
-
-  await clearAppShellCaches();
-
-  if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
-    try {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.allSettled(regs.map((r) => r.unregister()));
-    } catch {
-      /* ignore */
-    }
-  }
-
-  await Promise.allSettled(
-    SHELL_RELOAD_ASSETS.map((asset) => fetch(asset, { cache: 'reload' }).catch(() => {}))
-  );
-
-  const nextUrl = new URL(location.href);
-  nextUrl.searchParams.set('_v', String(Date.now()));
-  location.replace(nextUrl.toString());
+  await performHardAppReload();
 }
 
 function setupPullToRefresh() {

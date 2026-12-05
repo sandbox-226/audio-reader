@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = '1.1';
+const APP_VERSION = '1.2';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   './',
@@ -85,6 +85,8 @@ self.addEventListener('fetch', (event) => {
   // so worker.js manages 'zonos3-web-models-v6' directly with streaming progress.
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/v2/')) return;
+  // Let version-check and Pull-to-Refresh probes hit the network directly without SW interception
+  if (/[?&](?:_chk|_ptr)=/.test(url.search)) return;
 
   if (url.pathname.includes('/web-engine/')) {
     event.respondWith(
@@ -101,9 +103,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Never pass { cache: 'reload' } directly on a navigate Request (throws TypeError in Safari/WebKit)
+  const networkFetch =
+    request.mode === 'navigate'
+      ? fetch(new Request(request.url, { cache: 'reload' }))
+      : fetch(request, { cache: 'reload' });
+
   // Network-first for app shell (HTML, JS, CSS, presets) so iOS/PWA updates apply immediately
   event.respondWith(
-    fetch(request, { cache: 'reload' })
+    networkFetch
       .then((res) => {
         if (res.status === 200 && res.type === 'basic') {
           const copy = res.clone();
@@ -114,6 +122,13 @@ self.addEventListener('fetch', (event) => {
               .then((c) => c.put(key, copy))
               .catch(() => {})
           );
+        }
+        if (request.mode === 'navigate' && res.redirected) {
+          return new Response(res.body, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
         }
         return res;
       })
