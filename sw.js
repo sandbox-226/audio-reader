@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = 'v0.1.27';
+const APP_VERSION = '1.0';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   './',
@@ -35,11 +35,31 @@ const SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) =>
-      cache.addAll(SHELL_ASSETS.map((u) => new Request(u, { cache: 'reload' })))
-    )
+    caches
+      .open(SHELL_CACHE)
+      .then(async (cache) => {
+        const requests = SHELL_ASSETS.map((u) => new Request(u, { cache: 'reload' }));
+        try {
+          await cache.addAll(requests);
+        } catch {
+          await Promise.allSettled(
+            requests.map(async (req) => {
+              const res = await fetch(req);
+              if (res.status === 200 && res.type === 'basic') {
+                await cache.put(req, res);
+              }
+            })
+          );
+        }
+      })
+      .then(() => self.skipWaiting())
   );
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

@@ -47,7 +47,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = 'v0.1.27';
+const APP_VERSION = '1.0';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -423,35 +423,107 @@ async function hashArrayBufferHex(buffer) {
 }
 
 // ------------------------------------------------------------------ Service Worker Registration
+let pendingAppUpdateReload = false;
+let appUpdateReloading = false;
+
+function canSafelyAutoReloadApp() {
+  return (
+    !player?.playing &&
+    !player?.prebufferingChapter &&
+    !state.exporting &&
+    !state.precomputing &&
+    !Boolean(document.querySelector('dialog[open]'))
+  );
+}
+
+function tryApplyPendingAppUpdate() {
+  if (!pendingAppUpdateReload || appUpdateReloading) return false;
+  if (!canSafelyAutoReloadApp()) return false;
+  appUpdateReloading = true;
+  location.reload();
+  return true;
+}
+
 async function registerServiceWorker() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     try {
-      const hadController = Boolean(navigator.serviceWorker.controller);
-      let reloading = false;
+      let hadController = Boolean(navigator.serviceWorker.controller);
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!hadController || reloading) return;
-        const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
-        if (!player?.playing && !player?.prebufferingChapter && !state.exporting && !state.precomputing && !hasOpenDialog) {
-          reloading = true;
-          location.reload();
-        } else {
+        if (!hadController) {
+          hadController = true;
+          return;
+        }
+        if (appUpdateReloading) return;
+        pendingAppUpdateReload = true;
+        if (!tryApplyPendingAppUpdate()) {
           toast(t('sw.newVersion'), 'info');
         }
       });
+
+      const activateWaiting = (worker) => {
+        if (worker && navigator.serviceWorker.controller) {
+          try {
+            worker.postMessage({ type: 'SKIP_WAITING' });
+          } catch {
+            /* ignore */
+          }
+        }
+      };
+
+      const attachInstallingWatcher = (worker) => {
+        if (worker && typeof worker.addEventListener === 'function') {
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed') {
+              activateWaiting(worker);
+            }
+          });
+        }
+      };
+
       const reg = await navigator.serviceWorker.register('./sw.js', {
         scope: './',
         updateViaCache: 'none',
       });
-      reg.update().catch(() => {});
+
+      if (reg.waiting) {
+        activateWaiting(reg.waiting);
+      }
+      if (reg.installing) {
+        attachInstallingWatcher(reg.installing);
+      }
+      if (typeof reg.addEventListener === 'function') {
+        reg.addEventListener('updatefound', () => {
+          attachInstallingWatcher(reg.installing);
+        });
+      }
+
+      let lastUpdateCheckAt = 0;
+      const SW_UPDATE_THROTTLE_MS = 30_000;
+      const checkForUpdate = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastUpdateCheckAt < SW_UPDATE_THROTTLE_MS) return;
+        lastUpdateCheckAt = now;
+        reg.update().catch(() => {});
+      };
+
+      checkForUpdate(true);
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          reg.update().catch(() => {});
+        if (document.visibilityState === 'visible' && !tryApplyPendingAppUpdate()) {
+          checkForUpdate();
         }
       });
       window.addEventListener('pageshow', (e) => {
-        if (e.persisted) {
-          reg.update().catch(() => {});
+        if (e.persisted && !tryApplyPendingAppUpdate()) {
+          checkForUpdate(true);
         }
+      });
+      window.addEventListener('focus', () => {
+        if (!tryApplyPendingAppUpdate()) {
+          checkForUpdate();
+        }
+      });
+      window.addEventListener('online', () => {
+        checkForUpdate(true);
       });
     } catch (err) {
       console.warn('Registrace Service Workeru přeskočena:', err);
@@ -2126,6 +2198,7 @@ async function init() {
       switch (ev.type) {
         case 'state':
           updatePlayerChunkUI();
+          if (!ev.playing) tryApplyPendingAppUpdate();
           break;
         case 'chunk-active':
           highlightChunkBlocks(ev.chunkIndex, { scroll: true });
@@ -3041,6 +3114,10 @@ async function init() {
     await refreshChapterCacheBadge();
     await refreshAudioCacheClearButtonLabel();
     toast(t('library.audioCacheCleared'));
+  });
+
+  document.querySelectorAll('dialog').forEach((d) => {
+    d.addEventListener('close', () => tryApplyPendingAppUpdate());
   });
 }
 
