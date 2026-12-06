@@ -50,7 +50,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -1530,6 +1530,23 @@ function collectProfileFromForm(baseProf) {
     test_text: $('#pf-test-text').value,
     controls,
   };
+}
+
+function getDictionarySyncUrls(loc = location) {
+  const ts = Date.now();
+  const localUrl = `./presets/dictionary.json?_chk=${ts}`;
+  const host = String(loc?.hostname || '').toLowerCase();
+  if (!host.endsWith('.github.io')) {
+    return [localUrl];
+  }
+  const owner = host.slice(0, -'.github.io'.length);
+  const segs = String(loc?.pathname || '/')
+    .split('/')
+    .filter(Boolean);
+  const firstSeg = segs[0] && !segs[0].endsWith('.html') ? segs[0] : '';
+  const repo = firstSeg || `${owner}.github.io`;
+  const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/main/presets/dictionary.json?_chk=${ts}`;
+  return [rawUrl, localUrl];
 }
 
 function renderDictionaryList() {
@@ -3171,13 +3188,29 @@ async function init() {
     try {
       const fetchOpts = { cache: 'no-store' };
       if (ctrl) fetchOpts.signal = ctrl.signal;
-      const res = await fetch(`./presets/dictionary.json?_chk=${Date.now()}`, fetchOpts);
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      let remoteEntries = null;
+      let lastErr = null;
+      for (const syncUrl of getDictionarySyncUrls()) {
+        try {
+          const res = await fetch(syncUrl, fetchOpts);
+          if (!res.ok) {
+            lastErr = new Error(`HTTP ${res.status}`);
+            continue;
+          }
+          const parsed = parseImportedDictionaryJson(await res.text(), []);
+          if (!parsed.length) {
+            lastErr = new Error(t('profiles.dictImportEmpty'));
+            continue;
+          }
+          remoteEntries = parsed;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (ctrl?.signal?.aborted) break;
+        }
       }
-      const remoteEntries = parseImportedDictionaryJson(await res.text(), []);
-      if (!remoteEntries.length) {
-        throw new Error(t('profiles.dictImportEmpty'));
+      if (!remoteEntries) {
+        throw lastErr || new Error(t('profiles.dictImportEmpty'));
       }
       const plan = mergeDictionaryWithRemote(state.dictionary, remoteEntries);
       await syncDictionaryEntriesFromRemote(plan.entriesToSave, plan.supersededIds);
