@@ -60,7 +60,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **IndexedDB** | `dictionary` | Pravidla uživatelského slovníku výslovnosti | Výchozí pravidla se načtou z [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad 1 GiB** (cca 24 hodin 96 kbps mono MP3; aktuální kapitola je při promazávání chráněná). |
 | **IndexedDB** | `settings` | Aktivní profil, velikost písma, motiv, režim modelu, URL, lookahead, cooldown, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-1.3` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **Cache Storage** | `epub-zonos-shell-1.4` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
 | **localStorage** | `uiLocale` | Jazyk uživatelského rozhraní (`cs` / `en`) | Okamžité načtení jazyka při startu. |
