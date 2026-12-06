@@ -196,5 +196,148 @@
     "stage": "before_norm",
     "enabled": true,
     "note": "Česká spodoba znělosti na konci slova: -žd -> -št (vražd -> vrašt…)"
+  },
+  {
+    "id": "dict-default-cs-final-bl",
+    "pattern": "(?<=\\p{Ll})(?<!b)bl(?![\\p{L}\\p{N}])",
+    "replacement": "bbl",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "České slabikotvorné -bl na konci slova: -bl -> -bbl pro zřetelné b místo v (ušklíbl -> ušklíbbl, hrábl -> hrábbl, zaškubl -> zaškubbl…). Test: „Ušklíbl se, hrábl po klíčích a zaškubl ramenem.“"
+  },
+  {
+    "id": "dict-default-cs-final-zb",
+    "pattern": "(?<=\\p{Ll})[zs]b(?![\\p{L}\\p{N}])",
+    "replacement": "sp",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Česká spodoba znělosti na konci slova: -zb/-sb -> -sp (prosb -> prosp, kresb -> kresp, hrozb -> hrosp, vazb -> vasp…). Test: „Bylo tam mnoho prosb, kresb a hrozb, ale prosba, kresby i USB zůstávají.“"
+  },
+  {
+    "id": "dict-default-cs-final-zhb",
+    "pattern": "(?<=\\p{Ll})žb(?![\\p{L}\\p{N}])",
+    "replacement": "šp",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Česká spodoba znělosti na konci slova: -žb -> -šp (služb -> slušp, řežb -> řešp, družb -> drušp…). Test: „Po letech služb a krvavých řežb nastal klid, ale služba a řežby zůstávají.“"
+  },
+  {
+    "id": "dict-default-cs-final-pl",
+    "pattern": "(?<=\\p{Ll})(?<![po])pl(?![\\p{L}\\p{N}])",
+    "replacement": "ppl",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE token 'pl'): rozbije koncové -pl -> -ppl (šlápl -> šláppl, stoupl -> stouppl, skřípl -> skříppl; kopl už 'pl' netvoří). Test: „Šlápl na plyn, stoupl si, skřípl zuby a oslepl, pak kopl do míče.“"
+  },
+  {
+    "id": "dict-default-cs-final-kl",
+    "pattern": "(?<=\\p{Ll})kl(?![\\p{L}\\p{N}])",
+    "replacement": "k-l",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE token 'kl'): rozbije koncové -kl -> -k-l (utekl -> utek-l, zmlkl -> zmlk-l, praskl -> prask-l, štěkl -> štěk-l). Test: „Zmlkl, mrkl na mě, praskl větví a utekl, až pes zaštěkl.“"
+  },
+  {
+    "id": "dict-default-cs-final-hl",
+    "pattern": "(?<=\\p{Ll})hl(?![\\p{L}\\p{N}])",
+    "replacement": "h-l",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE německý token 'hl'): rozbije koncové -hl -> -h-l bez použití 'hh' (mohl -> moh-l, sáhl -> sáh-l, vytáhl -> vytáh-l, stihl -> stih-l). Test: „Sáhl do kapsy, vytáhl klíč, trhl klikou a sotva to stihl, jak jen mohl.“"
+  },
+  {
+    "id": "dict-default-cs-final-br",
+    "pattern": "(?<=\\p{L}\\p{Ll})(?<![bi])br(?![\\p{L}\\p{N}])",
+    "replacement": "bbr",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE token 'br'): rozbije koncové -br -> -bbr (bobr -> bobbr, žebr -> žebbr; obr a kalibr už 'br' netvoří). Test: „Bobr seděl u řeky a pár žebr trčelo z písku, zatímco obr hlídal kalibr.“"
+  },
+  {
+    "id": "dict-default-cs-final-gr",
+    "pattern": "(?<=\\p{Ll})(?<![ga])gr(?![\\p{L}\\p{N}])",
+    "replacement": "ggr",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE token 'gr'): rozbije koncové -gr -> -ggr (tygr -> tyggr, šlágr -> šlággr; bagr a švagr už 'gr' netvoří). Test: „Tygr zavrčel a z rádia zazněl starý šlágr, zatímco švagr řídil bagr.“"
+  },
+  {
+    "id": "dict-default-cs-initial-sh",
+    "pattern": "(?<![\\p{L}\\p{N}][Ss])(?<=[Ss])h(?=od|or|romáž|léd|luk|rn|án|ni|ovív|ýb|az|ráb|on|ůr|as|ouž|rň)",
+    "replacement": "-h",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE anglický token ' sh' = /ʃ/): rozbije české sh- na s-h mimo anglicismy (shoda -> s-hoda, shlédl -> s-hlédl, shromáždění -> s-hromáždění; show/shop zůstanou). Test: „Shodou okolností shlédl shora na shromáždění a shrnul shodu, než začala show.“"
+  },
+  {
+    "id": "dict-default-cs-en-ost",
+    "pattern": "(?<![\\p{L}\\p{N}][MmHhPp])(?<=[MmHhPp])ost(?![\\p{L}\\p{N}])",
+    "replacement": "o-st",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE anglické tokeny 'most'/'host'/'post'): rozbije na české slabiky (most -> mo-st, host -> ho-st, post -> po-st). Test: „Host přešel přes most na svůj post, zatímco ostatní hosté zůstali.“"
+  },
+  {
+    "id": "dict-default-cs-en-had",
+    "pattern": "(?<![\\p{L}\\p{N}][Hh])(?<=[Hh])ad(?![\\p{L}\\p{N}])",
+    "replacement": "a-d",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE anglický token 'had'): rozbije na české slabiky (had -> ha-d, Had -> Ha-d; hlad a hrad zůstanou). Test: „U cesty ležel zelený had. Had se odplazil, když ucítil hlad.“"
+  },
+  {
+    "id": "dict-default-cs-en-minut",
+    "pattern": "(?<![\\p{L}\\p{N}][Mm])(?<=[Mm])inut(?![\\p{L}\\p{N}])",
+    "replacement": "i-nut",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE anglický token 'minut'): rozbije na české slabiky (minut -> mi-nut, Minut -> Mi-nut; minuta a minuty zůstanou). Test: „Čekal jsem pět minut. Minut uběhlo dvacet, každá minuta byla dlouhá.“"
+  },
+  {
+    "id": "dict-default-cs-en-data",
+    "pattern": "(?<![\\p{L}\\p{N}][Dd])(?<=[Dd])ata(?![\\p{L}\\p{N}])",
+    "replacement": "a-ta",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": false,
+    "note": "Volitelné (SuperBPE anglický token 'data'): rozbije na české slabiky (data -> da-ta, Data -> Da-ta; datum a databáze zůstanou). Test: „Zálohoval všechna data. Data jsou v databázi v bezpečí.“"
   }
 ]
