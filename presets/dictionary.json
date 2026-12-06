@@ -1,5 +1,16 @@
 [
   {
+    "id": "dict-default-allcaps-phrase-lower",
+    "pattern": "(?<![\\p{L}\\p{N}])\\p{Lu}+(?:[ \\t\\xa0]+\\p{Lu}+){2,}(?![\\p{L}\\p{N}])",
+    "replacement": "{{lower}}",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "*",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Více než 2 slova za sebou velkými písmeny převede celá na malá včetně krátkých předložek/slabik (např. V SRDCI BOUŘE -> v srdci bouře, POZOR NA TO -> pozor na to)"
+  },
+  {
     "id": "dict-default-allcaps-lower",
     "pattern": "(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){4,}(?![\\p{L}\\p{N}])",
     "replacement": "{{lower}}",

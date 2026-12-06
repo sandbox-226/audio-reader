@@ -458,6 +458,8 @@ function matchCaseLike(source, target) {
 }
 
 const MAX_REGEX_PATTERN_LENGTH = 500;
+const DEFAULT_LINEAR_ALLCAPS_PHRASE_PATTERN =
+  '(?<![\\p{L}\\p{N}])\\p{Lu}+(?:[ \\t\\xa0]+\\p{Lu}+){2,}(?![\\p{L}\\p{N}])';
 const DEFAULT_LINEAR_ALLCAPS_PATTERN =
   '(?<![\\p{L}\\p{N}])[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*(?:\\p{Lu}[\\p{Ll}\\p{Lt}\\p{Lm}\\p{Lo}]*){4,}(?![\\p{L}\\p{N}])';
 const LEGACY_ALLCAPS_PATTERNS = new Set([
@@ -484,9 +486,17 @@ function isDisjointLinearQuantifiedGroup(innerBody, caseSensitive) {
     }
   }
 
-  // Whitespace prefix followed by non-whitespace (linear regardless of case sensitivity)
-  if (/^\\s(?:\\S|\[\^[^\]]*\\s[^\]]*\])(?:[*+?]?|\{\d+(?:,\d*)?\})$/.test(body)) {
-    return true;
+  // Strictly non-empty whitespace (>=1 char) followed by a non-whitespace token (linear O(n))
+  const wsMatch = body.match(/^(?:\\s|\[(?:[ \t]|\\[trnvs]|\\xa0|\\u00a0)+\])(?:\+|\{[1-9]\d*(?:,\d*)?\})?/);
+  if (wsMatch) {
+    const tail = body.slice(wsMatch[0].length);
+    if (
+      /^(?:\\S|\[\^[^\]]*\\s[^\]]*\]|\\p\{L(?:[ultmo])?\}|\\p\{N\}|\\w|\[(?:\\p\{L(?:[ultmo])?\}|\\p\{N\}|\\w|[A-Za-zÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž-])+\])(?:[*+?]?|\{\d+(?:,\d*)?\})$/.test(
+        tail
+      )
+    ) {
+      return true;
+    }
   }
 
   // Single non-alphanumeric delimiter followed by negated character class excluding that delimiter
