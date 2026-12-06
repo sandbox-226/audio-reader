@@ -58,9 +58,9 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **IndexedDB** | `book_progress` | Rozečtená kapitola a blok (`chapterIndex`, `chunkIndex`) pro každou knihu | Odděleno od samotné knihy, aby se při čtení nekopíroval celý EPUB. |
 | **IndexedDB** | `profiles` | Všechny uložené i upravené hlasové profily | Výchozí profily se načtou při prvním spuštění z [`presets/profiles.json`](presets/profiles.json). |
 | **IndexedDB** | `dictionary` | Pravidla uživatelského slovníku výslovnosti | Výchozí pravidla se načtou z [`presets/dictionary.json`](presets/dictionary.json). |
-| **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad 1 GiB** (cca 24 hodin 96 kbps mono MP3; aktuální kapitola je při promazávání chráněná). |
-| **IndexedDB** | `settings` | Aktivní profil, velikost písma, motiv, režim modelu, URL, lookahead, cooldown, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-1.5` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad konfigurovatelný limit** (`200 MB – 10 GB`, výchozí **1 GB**; aktuální kapitola je při promazávání chráněná). |
+| **IndexedDB** | `settings` | Aktivní profil, velikost písma, motiv, režim modelu, URL, lookahead, cooldown, limit MP3 cache, Wake Lock | Drobná nastavení rozhraní. |
+| **Cache Storage** | `epub-zonos-shell-1.6` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
 | **localStorage** | `uiLocale` | Jazyk uživatelského rozhraní (`cs` / `en`) | Okamžité načtení jazyka při startu. |
@@ -69,7 +69,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 
 | Co chcete smazat / obnovit | Kde kliknout | Co přesně se smaže | Co zůstane zachováno |
 |---|---|---|---|
-| **Vygenerovanou audio cache všech knih** | **`📚 Knihovna`** → `🧹 Vyčistit vygenerovanou audio cache bloků` | Všechny uložené MP3 úseky v `audio_cache` (uvolní až 1 GiB) | Nahrané knihy `.epub`, rozečtená pozice, profily, slovník i stažený WebGPU model (~1 GB) |
+| **Vygenerovanou audio cache všech knih** | **`📚 Knihovna`** → `🧹 Vyčistit vygenerovanou audio cache bloků` | Všechny uložené MP3 úseky v `audio_cache` (uvolní veškeré uložené bloky dle limitu `200 MB – 10 GB`) | Nahrané knihy `.epub`, rozečtená pozice, profily, slovník i stažený WebGPU model (~1 GB) |
 | **Jednu konkrétní knihu** | **`📚 Knihovna`** → `Smazat` u dané knihy | Soubor knihy, její rozečtená pozice i její vygenerované MP3 bloky | Ostatní knihy, profily, slovník i WebGPU model |
 | **Stažený WebGPU model (~1 GB)** | **`WebGPU: ...`** → `🗑 Vymazat model z diskové cache` | Váhy modelu i enkodéry v Cache Storage (`zonos3-web-models-*`) | Nahrané knihy, pozice, profily, slovník i MP3 audio cache |
 | **Starou verzi aplikace (shell cache)** | **Pull-to-Refresh** (potáhnutí prstem dolů na horním okraji) | Dočasná cache souborů aplikace (`epub-zonos-shell-*`) a obnoví se nejnovější verze | Stažený model (~1 GB), knihy, profily, slovník i MP3 audio cache |
@@ -135,6 +135,7 @@ Otevřete kliknutím na pilulku **`WebGPU: ...`** v horní liště.
 | **Adresa běžícího ZONOS3-Mini serveru** | URL (`http://` nebo `https://`) | `http://127.0.0.1:1919` | Adresa vašeho lokálního / LAN / Tailscale serveru (zobrazuje se jen v režimu `remote`). |
 | **Počet bloků generovaných dopředu (lookahead)** | `1` – `30` | `4` | Kolik následujících úseků se má během poslechu generovat dopředu na pozadí do mezipaměti. Vyšší hodnota dává větší rezervu proti zásekům, ale déle zatěžuje čip zařízení. |
 | **Pauza mezi generováním bloků do cache (s)** | `0` – `10` (krok `0,5`) | `0` | Krátký odpočinek (*cooldown*) mezi dokončením jednoho bloku na pozadí a zahájením dalšího. Hodnota **`2–6 s`** na mobilu výrazně snižuje zahřívání telefonu a šetří baterii. Právě přehrávaný úsek se generuje hned bez čekání. |
+| **Limit diskové MP3 audio cache (MB)** | `200` – `10240` (`200 MB – 10 GB`) | `1024` (`1 GB`) | Maximální velikost uložených vygenerovaných MP3 úseků v IndexedDB (`audio_cache`). Při překročení se nejstarší bloky mimo aktuální kapitolu automaticky mažou (LRU). |
 | **Nevypínat automaticky obrazovku během generování (Wake Lock)** | Zapnuto / Vypnuto | Zapnuto | Požádá prohlížeč, aby nezhasínal displej během přehrávání nebo přednačítání kapitoly. |
 
 ### Diagnostika a tlačítka v okně modelu

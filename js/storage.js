@@ -384,7 +384,20 @@ export async function deleteDictionaryEntry(entryId) {
 }
 
 // ------------------------------------------------------------------ Synthesized Chunk Audio Cache
-export const AUDIO_CACHE_MAX_BYTES = 1024 * 1024 * 1024; // 1 GiB (~24h of 96 kbps mono MP3)
+export const AUDIO_CACHE_MIN_MB = 200;
+export const AUDIO_CACHE_MAX_MB = 10240; // 10 GiB (10 * 1024 MB)
+export const AUDIO_CACHE_DEFAULT_MB = 1024; // 1 GiB
+export const AUDIO_CACHE_MAX_BYTES = AUDIO_CACHE_DEFAULT_MB * 1024 * 1024; // 1 GiB (~24h of 96 kbps mono MP3)
+
+export function clampAudioCacheMaxMb(mb) {
+  const num = Number(mb);
+  if (!Number.isFinite(num)) return AUDIO_CACHE_DEFAULT_MB;
+  return Math.max(AUDIO_CACHE_MIN_MB, Math.min(AUDIO_CACHE_MAX_MB, Math.round(num)));
+}
+
+export function audioCacheMbToBytes(mb) {
+  return clampAudioCacheMaxMb(mb) * 1024 * 1024;
+}
 
 export function hashTextForCacheKey(text) {
   const str = String(text || '');

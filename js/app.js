@@ -6,6 +6,9 @@ import { parseEpubBuffer } from './epub.js';
 import { applyI18nToDom, DEFAULT_UI_LOCALE, getUiLocale, setUiLocale, t } from './i18n.js';
 import { AudiobookPlayer } from './ios-player.js';
 import {
+  AUDIO_CACHE_DEFAULT_MB,
+  audioCacheMbToBytes,
+  clampAudioCacheMaxMb,
   clearAllAudioCache,
   clearAppShellCaches,
   clearModelDiskCache,
@@ -21,6 +24,7 @@ import {
   listBookSummaries,
   loadDictionaryWithPresets,
   loadProfilesWithPresets,
+  pruneAudioCache,
   replaceDictionaryEntries,
   resetPresetsToDefaults,
   saveBookRecord,
@@ -50,7 +54,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -1592,14 +1596,25 @@ function renderDictionaryList() {
   }
 }
 
+function updateAudioCacheLimitPill(mb) {
+  const pill = $('#audio-cache-limit-pill');
+  if (!pill) return;
+  const clamped = clampAudioCacheMaxMb(mb);
+  pill.textContent = `(${formatBytes(audioCacheMbToBytes(clamped))})`;
+}
+
 async function refreshAudioCacheClearButtonLabel() {
   const btn = $('#btn-clear-audio-cache');
   if (!btn) return;
   try {
     const { totalBytes } = await getAudioCacheStats();
+    const limitBytes = player?.audioCacheMaxBytes || audioCacheMbToBytes(AUDIO_CACHE_DEFAULT_MB);
     btn.textContent =
       totalBytes > 0
-        ? t('library.clearAudioBtnWithSize', { size: formatBytes(totalBytes) })
+        ? t('library.clearAudioBtnWithSize', {
+            size: formatBytes(totalBytes),
+            limit: formatBytes(limitBytes),
+          })
         : t('library.clearAudioBtn');
   } catch {
     btn.textContent = t('library.clearAudioBtn');
@@ -2395,6 +2410,12 @@ async function init() {
   player.synthCooldownMs = Math.round(clampedCooldownSec * 1000);
   $('#input-synth-cooldown').value = String(clampedCooldownSec);
 
+  const savedAudioCacheMb = await getSetting('audioCacheMaxMb', AUDIO_CACHE_DEFAULT_MB);
+  const clampedAudioCacheMb = clampAudioCacheMaxMb(savedAudioCacheMb);
+  player.audioCacheMaxBytes = audioCacheMbToBytes(clampedAudioCacheMb);
+  $('#input-audio-cache-mb').value = String(clampedAudioCacheMb);
+  updateAudioCacheLimitPill(clampedAudioCacheMb);
+
   await refreshModelModalStats();
   renderProfileSelectors();
   loadProfileIntoForm(getEditingProfile());
@@ -2732,6 +2753,40 @@ async function init() {
     e.target.value = String(sec);
     player.synthCooldownMs = Math.round(sec * 1000);
     await setSetting('synthCooldownSec', sec);
+  });
+
+  $('#input-audio-cache-mb').addEventListener('input', (e) => {
+    const num = Number(e.target.value);
+    if (Number.isFinite(num) && num >= 200 && num <= 10240) {
+      updateAudioCacheLimitPill(num);
+    }
+  });
+
+  $('#input-audio-cache-mb').addEventListener('change', async (e) => {
+    const mb = clampAudioCacheMaxMb(e.target.value);
+    e.target.value = String(mb);
+    player.audioCacheMaxBytes = audioCacheMbToBytes(mb);
+    updateAudioCacheLimitPill(mb);
+    await setSetting('audioCacheMaxMb', mb);
+    const pruneRes = await pruneAudioCache({
+      maxBytes: player.audioCacheMaxBytes,
+      protectBookId: state.book?.id ?? null,
+      protectChapterIndex: state.chapterIndex ?? null,
+    }).catch(() => ({ freedBytes: 0 }));
+    await refreshAudioCacheClearButtonLabel();
+    await refreshChapterCacheBadge();
+    const limitLabel = formatBytes(player.audioCacheMaxBytes);
+    if (pruneRes?.freedBytes > 0) {
+      toast(
+        t('model.audioCacheLimitPruned', {
+          limit: limitLabel,
+          freed: formatBytes(pruneRes.freedBytes),
+        }),
+        'ok'
+      );
+    } else {
+      toast(t('model.audioCacheLimitSaved', { limit: limitLabel }), 'ok');
+    }
   });
 
   // ---- Profile Modal Actions ----

@@ -22,6 +22,17 @@
     "note": "Slovo s více než 3 velkými písmeny převede na malá (např. STANICE -> stanice, USA zůstane)"
   },
   {
+    "id": "dict-default-cs-sentence-single-upper-lower",
+    "pattern": "(?:^|\\n|[.!?…][“”\"»')\\]}]?\\s|:\\s+[„“\"«‚'])[„“\"«‚'–—(\\[ \\t\\xa0-]*\\p{Lu}(?=[ \\t\\xa0]+[„“\"«‚'(\\[]?[\\p{L}\\p{N}])",
+    "replacement": "{{lower}}",
+    "match_type": "regex",
+    "case_sensitive": true,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Samostatné jedno velké písmeno na začátku věty není zkratka a převede se na malé (např. V lese -> v lese, K domu -> k domu; USA, V. kapitola i běžná slova zůstanou)"
+  },
+  {
     "id": "dict-default-dne",
     "pattern": "(?:^|(?<=[.!?…]\\s))Dne\\s+(?=\\d)",
     "replacement": "",
@@ -53,28 +64,6 @@
     "stage": "before_norm",
     "enabled": false,
     "note": "Ukázka rozepsání zkratky s tečkou"
-  },
-  {
-    "id": "dict-166a2c7739",
-    "pattern": "AUTOR",
-    "replacement": "autor ",
-    "match_type": "word",
-    "case_sensitive": false,
-    "language": "cs",
-    "stage": "before_norm",
-    "enabled": false,
-    "note": ""
-  },
-  {
-    "id": "dict-0827bfee98",
-    "pattern": "II",
-    "replacement": "",
-    "match_type": "word",
-    "case_sensitive": false,
-    "language": "cs",
-    "stage": "before_norm",
-    "enabled": false,
-    "note": ""
   },
   {
     "id": "dict-3784372fbf",

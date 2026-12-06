@@ -78,6 +78,7 @@ export class AudiobookPlayer {
     this.lookaheadCount = 4;
     this.keepScreenAwake = true;
     this.synthCooldownMs = 0;
+    this.audioCacheMaxBytes = 1024 * 1024 * 1024;
 
     this._currentBlobUrl = null;
     this._inFlightMap = new Map(); // cacheKey -> Promise<ArrayBuffer>
@@ -397,6 +398,7 @@ export class AudiobookPlayer {
             audioBuffer: processed.audioBuffer,
             mimeType: processed.mimeType,
             durationSec: processed.durationSec,
+            maxCacheBytes: this.audioCacheMaxBytes,
           });
 
           this._emit('chunk-cached', {
