@@ -123,7 +123,7 @@
   {
     "id": "dict-default-cs-major",
     "pattern": "major",
-    "replacement": "maj-or",
+    "replacement": "majo-r",
     "match_type": "word",
     "case_sensitive": false,
     "language": "cs",
