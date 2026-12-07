@@ -54,7 +54,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',

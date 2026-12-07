@@ -288,6 +288,113 @@ export function stripMp3NonAudioHeaders(bytes) {
   return u8.subarray(offset);
 }
 
+export function trimAndCapSilences(
+  samples,
+  sampleRate = DEFAULT_SAMPLE_RATE,
+  {
+    leadPadMs = 35,
+    tailPadMs = 50,
+    maxInternalSilenceMs = 950,
+    targetInternalSilenceMs = 700,
+  } = {}
+) {
+  if (!samples || !samples.length || sampleRate <= 0) return samples;
+  const hop = Math.max(1, Math.round(sampleRate * 0.01));
+  const nFrames = Math.floor(samples.length / hop);
+  if (nFrames < 5) return samples;
+
+  const rms = new Float32Array(nFrames);
+  const nz = [];
+  for (let f = 0; f < nFrames; f++) {
+    let sumSq = 0;
+    const base = f * hop;
+    for (let i = 0; i < hop; i++) {
+      const v = samples[base + i];
+      sumSq += v * v;
+    }
+    const r = Math.sqrt(sumSq / hop);
+    rms[f] = r;
+    if (r > 1e-4) nz.push(r);
+  }
+  if (!nz.length) return samples;
+
+  nz.sort((a, b) => a - b);
+  const pctIdx = Math.min(nz.length - 1, Math.floor((nz.length - 1) * 0.85));
+  const speechRms = nz[pctIdx];
+  const thresh = Math.max(0.0005, Math.min(0.006, speechRms * 0.04));
+
+  let firstV = -1;
+  let lastV = -1;
+  for (let f = 0; f < nFrames; f++) {
+    if (rms[f] >= thresh) {
+      if (firstV === -1) firstV = f;
+      lastV = f;
+    }
+  }
+  if (firstV === -1) return samples;
+
+  const leadFrames = Math.max(0, Math.round(leadPadMs / 10));
+  const tailFrames = Math.max(0, Math.round(tailPadMs / 10));
+  const startS = Math.max(0, (firstV - leadFrames) * hop);
+  const endS = Math.min(samples.length, (lastV + 1 + tailFrames) * hop);
+
+  const maxFrames = Math.max(1, Math.round(maxInternalSilenceMs / 10));
+  const targetFrames = Math.max(2, Math.round(targetInternalSilenceMs / 10));
+  const keepHalfS = Math.floor(targetFrames / 2) * hop;
+  const xfadeS = Math.min(Math.round(sampleRate * 0.025), Math.floor(keepHalfS / 2));
+
+  const cuts = [];
+  let runStart = -1;
+  for (let idx = firstV; idx <= lastV; idx++) {
+    if (rms[idx] < thresh && runStart === -1) {
+      runStart = idx;
+    } else if (rms[idx] >= thresh && runStart !== -1) {
+      if (idx - runStart > maxFrames) {
+        cuts.push([runStart * hop, idx * hop]);
+      }
+      runStart = -1;
+    }
+  }
+
+  const trimmedOuter = startS > 0 || endS < samples.length;
+  if (!cuts.length) {
+    return trimmedOuter ? samples.slice(startS, endS) : samples;
+  }
+
+  const pieces = [];
+  let cur = startS;
+  for (const [s0, s1] of cuts) {
+    const leftEnd = Math.min(s0 + keepHalfS, s1);
+    const rightStart = Math.max(s1 - keepHalfS, leftEnd);
+    if (rightStart <= leftEnd + xfadeS) continue;
+    const leftSeg = samples.slice(cur, leftEnd);
+    if (xfadeS > 1 && leftSeg.length >= xfadeS && rightStart + xfadeS <= endS) {
+      const segStartInLeft = leftSeg.length - xfadeS;
+      for (let i = 0; i < xfadeS; i++) {
+        const w = 0.5 * (1 - Math.cos((Math.PI * i) / xfadeS));
+        leftSeg[segStartInLeft + i] =
+          leftSeg[segStartInLeft + i] * (1 - w) + samples[rightStart + i] * w;
+      }
+      pieces.push(leftSeg);
+      cur = rightStart + xfadeS;
+    } else {
+      pieces.push(leftSeg);
+      cur = rightStart;
+    }
+  }
+  pieces.push(samples.slice(cur, endS));
+
+  const totalLen = pieces.reduce((acc, p) => acc + p.length, 0);
+  if (totalLen <= 0) return samples;
+  const result = new Float32Array(totalLen);
+  let off = 0;
+  for (const p of pieces) {
+    result.set(p, off);
+    off += p.length;
+  }
+  return result;
+}
+
 function normalizeAndPadSamples(
   rawWavBuffer,
   {
@@ -297,14 +404,18 @@ function normalizeAndPadSamples(
   } = {}
 ) {
   const { samples, sampleRate } = decodeWavPcm(rawWavBuffer);
-  const len = samples.length;
-  const out = new Float32Array(len);
+  const rawLen = samples.length;
+  const dcFree = new Float32Array(rawLen);
 
   // 1. Remove DC offset
   let mean = 0;
-  for (let i = 0; i < len; i++) mean += samples[i];
-  mean = len ? mean / len : 0;
-  for (let i = 0; i < len; i++) out[i] = samples[i] - mean;
+  for (let i = 0; i < rawLen; i++) mean += samples[i];
+  mean = rawLen ? mean / rawLen : 0;
+  for (let i = 0; i < rawLen; i++) dcFree[i] = samples[i] - mean;
+
+  // 1b. Trim excess leading/trailing silence and cap long internal silent pauses
+  const out = trimAndCapSilences(dcFree, sampleRate);
+  const len = out.length;
 
   // 2. Normalize speech LUFS + soft-knee peak limiter (-2.0 dBFS knee -> -1.0 dBFS ceiling)
   if (normalizeLoudness && len > 0) {

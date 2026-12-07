@@ -867,7 +867,7 @@ function countWords(s) {
 function ensureTerminalPunct(s) {
   const trimmed = s.trim();
   if (!trimmed) return '';
-  if (/[.!?…:;)"'»“]$/.test(trimmed)) return trimmed;
+  if (/[.!?…:;–—)"'»«”“`‘\]]$/.test(trimmed)) return trimmed;
   return `${trimmed}.`;
 }
 
@@ -876,7 +876,7 @@ function splitSentences(paragraphText) {
   if (!cleaned) return [];
   // Split after sentence-ending punctuation followed by whitespace and an uppercase/quote opener,
   // avoiding splits after single-letter initials or common Czech abbreviations.
-  const parts = cleaned.split(/(?<=[.!?…]["'”»)]?)\s+(?=[„"«'(\[]?[\p{Lu}\d])/u);
+  const parts = cleaned.split(/(?<=[.!?…]["'”“`‘»«)\]]?)\s+(?=[„"«'‘(\[]?[\p{Lu}\d])/u);
   const merged = [];
   for (const part of parts) {
     const p = part.trim();
