@@ -35,7 +35,7 @@ This web reader is built as a **pure client-side Progressive Web App (PWA)**. Ev
 * **EPUB unpacking & parsing** — the ZIP archive and chapter XHTML files are parsed directly in browser memory (`js/epub.js`); your books are never uploaded anywhere.
 * **Text normalization & pronunciation dictionary** — converting numbers, dates, currencies, units, ordinals, and custom dictionary replacements happens locally in JavaScript (`js/text-norm.js`).
 * **Neural speech synthesis (ZONOS3-Mini)** — in the default **WebGPU** mode, both the speech model and audio codec run directly on your computer's or phone's GPU inside background Web Workers (`web-engine/worker.js`, `web-engine/codec-worker.js`).
-* **Audio post-processing (LUFS + pauses + MP3)** — loudness leveling (ITU-R BS.1770), peak limiting, inserting sentence/paragraph/chapter silences, and compressing into 96 kbps mono MP3 (`vendor/lamejs.js`) all run locally (`js/audio-norm.js`).
+* **Audio post-processing (LUFS + pauses + MP3)** — loudness leveling (ITU-R BS.1770), optional anti-rumble filter & dynamic envelope limiter, inserting sentence/paragraph/chapter silences, and compressing into 128 kbps mono MP3 (`vendor/lamejs.js`) all run locally (`js/audio-norm.js`).
 * **Chapter export & saved library** — stay strictly inside your browser's local storage (IndexedDB / OPFS).
 
 ### When does the app use the network?
@@ -60,7 +60,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `dictionary` | Custom pronunciation & replacement rules | Initial rules are loaded from [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above configurable limit** (`200 MB – 10 GB`, default **1 GB**; the active chapter is protected during cleanup). |
 | **IndexedDB** | `settings` | Active profile, font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.8` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-1.9` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; automatically deleted once downloaded or aborted. |
 | **localStorage** | `uiLocale` | Interface language (`cs` / `en`) | Instant language selection on page load. |
@@ -206,6 +206,16 @@ The app inspects your GPU buffer limit (`maxBufferBytes`) and free browser stora
   Measures active speech loudness per chunk (with ITU-R BS.1770 silence gating) and levels every chunk cleanly through a soft peak limiter so volume stays consistent throughout the book.
 * **`Target loudness (LUFS)` (`target_lufs`)** *(range `-26` to `-13`, step `0.5`, default `-18.0`)*
   Target loudness when normalization is on (`-20` to `-16 LUFS` recommended; `-18.0` is the audiobook standard).
+* **`Speaker audio cleanup (anti-rumble filter + dynamic limiter)` (`voice_cleanup_enabled`)** *(off by default)*
+  When checked, reveals two tunable controls tailored against muddiness and rasp on small mobile speakers (such as iPhone):
+  * **`Anti-rumble high-pass cutoff (Hz)` (`highpass_hz`)** *(range `40–200 Hz`, step `5 Hz`, default `85 Hz`)* — 2nd-order Butterworth high-pass filter applied before LUFS measurement to attenuate deep sub-bass energy below the threshold (tiny phone speakers cannot reproduce sub-100 Hz bass and distort when trying).
+    * *Lower value (`40–70 Hz`):* preserves more low bass and vocal body — sounds fuller on headphones, though deep voices may still boom or trigger the phone speaker's built-in limiter.
+    * *Higher value (`110–200 Hz`):* aggressively clears muddiness and takes load off tiny speakers; above ~`130–150 Hz`, voices start sounding noticeably thinner or "telephone-like" (especially deep male voices).
+    * *Recommended:* `80–100 Hz` for general narration, or `105–120 Hz` for very bass-heavy voices on a mobile speaker.
+  * **`Dynamic limiter ceiling (dBFS)` (`limiter_ceiling_db`)** *(range `-6.0` to `-0.5 dBFS`, step `0.5 dBFS`, default `-1.5 dBFS`)* — smooth lookahead envelope limiter (~6 ms lookahead, ~60 ms release) that replaces `tanh` peak waveshaping and lowers gain cleanly across loud transients without adding upper-mid harmonic rasp.
+    * *Lower (more negative) value (`-6.0` to `-3.0 dBFS`):* leaves generous headroom below `0 dBFS`, preventing MP3 inter-sample overshoots and keeping phone speakers clean, though overall output is quieter and loud `target_lufs` values get compressed more noticeably (less dynamic range).
+    * *Higher value (closer to `0 dBFS`, i.e. `-1.0` to `-0.5 dBFS`):* allows louder peaks and preserves livelier dynamics on headphones, but leaves minimal headroom for MP3 encoding and can still trigger rasp on a mobile speaker at high volume or high `target_lufs`.
+    * *Recommended:* `-2.0` to `-1.5 dBFS` (paired with `-18` to `-16 LUFS`).
 * **`Text normalization` (`use_textnorm`)** *(on by default)*
   Expands written symbols into spoken forms before synthesis (tuned especially for Czech and common international formats):
   * strips soft hyphens (`\u00ad`),
@@ -356,7 +366,7 @@ Text becomes audio in your browser across five stages:
    * `<textHash>` is a fast 32-bit FNV-1a hash of the post-dictionary normalized text.
    * **Result:** Changing any voice parameter, pause, or even one letter in the dictionary changes the cache key — stale audio is never played by mistake.
 4. **WebGPU Synthesis Queue (`js/zonos-engine.js`)**: requests serialize cleanly into the WebGPU worker queue (`_queue`); canceled lookahead jobs abort immediately via `AbortController`.
-5. **Audio Post-Processing (`js/audio-norm.js`)**: raw PCM output passes optional ITU-R BS.1770 LUFS normalization + soft peak limiting (`tanh` knee above `0.92`), appends sentence/paragraph/chapter silence, and encodes to compact 96 kbps mono MP3.
+5. **Audio Post-Processing (`js/audio-norm.js`)**: raw PCM output passes optional high-pass anti-rumble filtering, ITU-R BS.1770 LUFS normalization + dynamic envelope or soft-knee peak limiting, appends sentence/paragraph/chapter silence, and encodes to 128 kbps mono MP3.
 
 ---
 

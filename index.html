@@ -28,7 +28,7 @@
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol" data-i18n="topbar.toc" data-i18n-title="topbar.tocTitle">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
-      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">1.8</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">1.9</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm" data-i18n="topbar.openEpub">📂 Otevřít EPUB</button>
@@ -326,6 +326,24 @@
           <label for="pf-target-lufs" data-i18n="profiles.targetLufsLabel">Cílová hlasitost (LUFS)</label>
           <input type="number" id="pf-target-lufs" step="0.5" min="-26" max="-13" value="-18.0">
           <span class="field-hint" data-i18n="profiles.targetLufsHint">Doporučeno: -20 až -16 LUFS (audioknihy -18)</span>
+        </div>
+      </div>
+
+      <div class="dialog-section-box">
+        <div class="field-row checkbox-row">
+          <label><input type="checkbox" id="pf-voice-cleanup"> <span data-i18n="profiles.voiceCleanupLabel">Čištění zvuku pro reproduktor (filtr proti dunění + dynamický limiter)</span></label>
+        </div>
+        <div id="pf-voice-cleanup-fields" class="dialog-grid-2" hidden>
+          <div class="field-row">
+            <label for="pf-highpass-hz" data-i18n="profiles.highpassHzLabel">Filtr proti dunění — horní propust (Hz)</label>
+            <input type="number" id="pf-highpass-hz" min="40" max="200" step="5" value="85" disabled>
+            <span class="field-hint" data-i18n="profiles.highpassHzHint">Ořezává hluboké basy pod prahem; doporučeno 80–100 Hz (výchozí 85)</span>
+          </div>
+          <div class="field-row">
+            <label for="pf-limiter-ceiling" data-i18n="profiles.limiterCeilingLabel">Strop dynamického limiteru (dBFS)</label>
+            <input type="number" id="pf-limiter-ceiling" min="-6.0" max="-0.5" step="0.5" value="-1.5" disabled>
+            <span class="field-hint" data-i18n="profiles.limiterCeilingHint">Plynule krotí špičky bez zkreslení; doporučeno -2.0 až -1.5 dBFS</span>
+          </div>
         </div>
       </div>
 

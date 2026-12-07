@@ -1,11 +1,12 @@
 // Client-side ITU-R BS.1770 K-weighted speech-gated loudness normalizer (-18.0 LUFS default),
-// soft-knee peak limiter (-1.0 dBFS), trailing pause insertion, WAV/MP3 encoders,
+// optional anti-rumble high-pass filter & dynamic envelope peak limiter,
+// trailing pause insertion, WAV/MP3 encoders,
 // and near-silent PCM WAV generator for iOS lock-screen audio session keep-alive.
 
 import { Mp3Encoder } from '../vendor/lamejs.js';
 
 const DEFAULT_SAMPLE_RATE = 44100;
-export const DEFAULT_MP3_BITRATE_KBPS = 96;
+export const DEFAULT_MP3_BITRATE_KBPS = 128;
 
 export function isMp3EncoderAvailable() {
   return typeof Mp3Encoder === 'function';
@@ -395,12 +396,108 @@ export function trimAndCapSilences(
   return result;
 }
 
+export function applyHighpassButterworth(samples, sampleRate, cutoffHz = 85) {
+  const n = samples.length;
+  if (n === 0 || !sampleRate || sampleRate <= 0) return samples;
+  const fc = Math.max(40, Math.min(Number(cutoffHz) || 85, 0.45 * sampleRate));
+  const w0 = (2 * Math.PI * fc) / sampleRate;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * Math.SQRT1_2);
+  const a0 = 1 + alpha;
+  const b0 = (1 + cosW0) / 2 / a0;
+  const b1 = -(1 + cosW0) / a0;
+  const b2 = (1 + cosW0) / 2 / a0;
+  const a1 = (-2 * cosW0) / a0;
+  const a2 = (1 - alpha) / a0;
+  return applyBiquad(samples, b0, b1, b2, a1, a2);
+}
+
+export function applyDynamicEnvelopeLimiter(
+  samples,
+  sampleRate,
+  ceilingDb = -1.5,
+  lookaheadMs = 6.0,
+  releaseMs = 60.0
+) {
+  const n = samples.length;
+  if (n === 0 || !sampleRate || sampleRate <= 0) return samples;
+
+  const parsedDb = Number(ceilingDb);
+  const cDb = Math.max(-6.0, Math.min(-0.5, Number.isFinite(parsedDb) ? parsedDb : -1.5));
+  const ceiling = Math.pow(10, cDb / 20);
+  const hop = Math.max(1, Math.round(sampleRate * 0.002));
+  const nBlocks = Math.ceil(n / hop);
+
+  const blockPeaks = new Float32Array(nBlocks);
+  for (let b = 0; b < nBlocks; b++) {
+    const start = b * hop;
+    const end = Math.min(n, start + hop);
+    let pk = 0;
+    for (let i = start; i < end; i++) {
+      const av = Math.abs(samples[i]);
+      if (av > pk) pk = av;
+    }
+    blockPeaks[b] = pk;
+  }
+
+  const laBlocks = Math.max(1, Math.round(lookaheadMs / 2.0));
+  const holdBlocks = 1;
+  const targetGain = new Float32Array(nBlocks);
+  for (let b = 0; b < nBlocks; b++) {
+    const lo = Math.max(0, b - holdBlocks);
+    const hi = Math.min(nBlocks, b + laBlocks + 1);
+    let winPeak = 0;
+    for (let k = lo; k < hi; k++) {
+      if (blockPeaks[k] > winPeak) winPeak = blockPeaks[k];
+    }
+    targetGain[b] = winPeak > ceiling ? ceiling / Math.max(winPeak, 1e-12) : 1.0;
+  }
+
+  const releaseCoeff = Math.exp(-hop / (sampleRate * (Math.max(1.0, releaseMs) / 1000)));
+  const smoothGain = new Float32Array(nBlocks);
+  let g = 1.0;
+  for (let b = 0; b < nBlocks; b++) {
+    const tg = targetGain[b];
+    if (tg < g) {
+      g = tg;
+    } else {
+      g = tg + releaseCoeff * (g - tg);
+    }
+    smoothGain[b] = g;
+  }
+
+  const out = new Float32Array(n);
+  const halfHop = hop >> 1;
+  for (let i = 0; i < n; i++) {
+    const pos = (i - halfHop) / hop;
+    let sampleGain;
+    if (pos <= 0 || nBlocks === 1) {
+      sampleGain = smoothGain[0];
+    } else if (pos >= nBlocks - 1) {
+      sampleGain = smoothGain[nBlocks - 1];
+    } else {
+      const b0 = Math.floor(pos);
+      const frac = pos - b0;
+      sampleGain = smoothGain[b0] * (1 - frac) + smoothGain[b0 + 1] * frac;
+    }
+    let val = samples[i] * sampleGain;
+    if (val > ceiling) val = ceiling;
+    else if (val < -ceiling) val = -ceiling;
+    out[i] = val;
+  }
+  return out;
+}
+
 function normalizeAndPadSamples(
   rawWavBuffer,
   {
     normalizeLoudness = true,
     targetLufs = -18.0,
     pauseAfterMs = 280,
+    voiceCleanupEnabled = false,
+    highpassHz = 85,
+    limiterCeilingDb = -1.5,
   } = {}
 ) {
   const { samples, sampleRate } = decodeWavPcm(rawWavBuffer);
@@ -414,25 +511,37 @@ function normalizeAndPadSamples(
   for (let i = 0; i < rawLen; i++) dcFree[i] = samples[i] - mean;
 
   // 1b. Trim excess leading/trailing silence and cap long internal silent pauses
-  const out = trimAndCapSilences(dcFree, sampleRate);
-  const len = out.length;
+  let out = trimAndCapSilences(dcFree, sampleRate);
+  let len = out.length;
 
-  // 2. Normalize speech LUFS + soft-knee peak limiter (-2.0 dBFS knee -> -1.0 dBFS ceiling)
+  // 1c. Optional anti-rumble 2nd-order Butterworth high-pass filter (before LUFS measurement)
+  if (voiceCleanupEnabled && len > 0) {
+    out = applyHighpassButterworth(out, sampleRate, highpassHz);
+    len = out.length;
+  }
+
+  // 2. Normalize speech LUFS (+ legacy soft-knee tanh limiter when dynamic cleanup is disabled)
   if (normalizeLoudness && len > 0) {
     const measured = measureSpeechLufs(out, sampleRate);
     if (measured > -65.0) {
       const gainDb = Math.max(-20.0, Math.min(20.0, targetLufs - measured));
       const gain = Math.pow(10, gainDb / 20.0);
-      const knee = Math.pow(10, -2.0 / 20.0);
-      const ceil = Math.pow(10, -1.0 / 20.0);
-      const span = ceil - knee;
-      for (let i = 0; i < len; i++) {
-        const v = out[i] * gain;
-        const absV = Math.abs(v);
-        if (absV > knee) {
-          out[i] = Math.sign(v) * (knee + span * Math.tanh((absV - knee) / span));
-        } else {
-          out[i] = v;
+      if (voiceCleanupEnabled) {
+        for (let i = 0; i < len; i++) {
+          out[i] *= gain;
+        }
+      } else {
+        const knee = Math.pow(10, -2.0 / 20.0);
+        const ceil = Math.pow(10, -1.0 / 20.0);
+        const span = ceil - knee;
+        for (let i = 0; i < len; i++) {
+          const v = out[i] * gain;
+          const absV = Math.abs(v);
+          if (absV > knee) {
+            out[i] = Math.sign(v) * (knee + span * Math.tanh((absV - knee) / span));
+          } else {
+            out[i] = v;
+          }
         }
       }
     }
@@ -444,6 +553,12 @@ function normalizeAndPadSamples(
     const w = 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
     out[i] *= w;
     out[len - 1 - i] *= w;
+  }
+
+  // 3b. Optional smooth lookahead dynamic envelope limiter
+  if (voiceCleanupEnabled && len > 0) {
+    out = applyDynamicEnvelopeLimiter(out, sampleRate, limiterCeilingDb);
+    len = out.length;
   }
 
   // 4. Append exact pause silence so consecutive chunks play naturally even on iOS locked screen
@@ -472,6 +587,9 @@ export function processChunkAudio(
     normalizeLoudness = true,
     targetLufs = -18.0,
     pauseAfterMs = 280,
+    voiceCleanupEnabled = false,
+    highpassHz = 85,
+    limiterCeilingDb = -1.5,
     format = 'mp3',
     mp3BitrateKbps = DEFAULT_MP3_BITRATE_KBPS,
   } = {}
@@ -480,6 +598,9 @@ export function processChunkAudio(
     normalizeLoudness,
     targetLufs,
     pauseAfterMs,
+    voiceCleanupEnabled,
+    highpassHz,
+    limiterCeilingDb,
   });
   if (format === 'mp3' && isMp3EncoderAvailable()) {
     return {

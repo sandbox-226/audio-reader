@@ -35,7 +35,7 @@ Webová čtečka je navržena jako **čistě klientská webová aplikace (static
 * **Rozbalení a parsování `.epub`** — ZIP archiv i kapitoly knihy se čtou přímo v paměti prohlížeče (`js/epub.js`), kniha se nikam nenahrává.
 * **Normalizace textu a slovník výslovnosti** — převod čísel, dat, měn, jednotek, řadových číslovek a náhrad ze slovníku probíhá lokálně v prohlížeči (`js/text-norm.js`).
 * **Neuronová syntéza řeči (ZONOS3-Mini)** — ve výchozím režimu **WebGPU** běží samotný hlasový model i zvukový kodek přímo na grafickém čipu (GPU) vašeho počítače nebo telefonu v samostatném pracovním vlákně (`web-engine/worker.js`, `web-engine/codec-worker.js`).
-* **Úprava audia (LUFS + pauzy + MP3)** — srovnání hlasitosti (ITU-R BS.1770), limiter proti přebuzení, vložení ticha na konci vět/odstavců/kapitol i převod na úsporné 96 kbps mono MP3 (`vendor/lamejs.js`) běží lokálně (`js/audio-norm.js`).
+* **Úprava audia (LUFS + pauzy + MP3)** — srovnání hlasitosti (ITU-R BS.1770), volitelný filtr proti dunění a dynamický limiter, vložení ticha na konci vět/odstavců/kapitol i převod na 128 kbps mono MP3 (`vendor/lamejs.js`) běží lokálně (`js/audio-norm.js`).
 * **Export kapitoly a ukládání knih** — zůstávají výhradně v úložišti vašeho prohlížeče (IndexedDB / OPFS).
 
 ### Kdy aplikace používá síťové připojení?
@@ -60,7 +60,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **IndexedDB** | `dictionary` | Pravidla uživatelského slovníku výslovnosti | Výchozí pravidla se načtou z [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad konfigurovatelný limit** (`200 MB – 10 GB`, výchozí **1 GB**; aktuální kapitola je při promazávání chráněná). |
 | **IndexedDB** | `settings` | Aktivní profil, velikost písma, motiv, režim modelu, URL, lookahead, cooldown, limit MP3 cache, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-1.8` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **Cache Storage** | `epub-zonos-shell-1.9` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
 | **localStorage** | `uiLocale` | Jazyk uživatelského rozhraní (`cs` / `en`) | Okamžité načtení jazyka při startu. |
@@ -206,6 +206,16 @@ Aplikace automaticky zjistí možnosti grafického čipu (`maxBufferBytes`) i vo
   Automaticky změří vnímanou hlasitost řeči v každém úseku (s ignorováním ticha) a srovná všechny bloky na jednotnou úroveň bez přebuzení.
 * **`Cílová hlasitost (LUFS)` (`target_lufs`)** *(rozsah `-26` až `-13`, krok `0,5`, výchozí `-18,0`)*
   Výsledná hlasitost při zapnutém LUFS srovnávání. Pro mluvené slovo a audioknihy je nejvhodnější rozmezí `-20` až `-16 LUFS` (standard `-18,0 LUFS`).
+* **`Čištění zvuku pro reproduktor (filtr proti dunění + dynamický limiter)` (`voice_cleanup_enabled`)** *(výchozí: vypnuto)*
+  Po zapnutí odkryje dvě přesná nastavení proti chraptění a dunění malých mobilních reproduktorů (iPhone apod.):
+  * **`Filtr proti dunění — horní propust (Hz)` (`highpass_hz`)** *(rozsah `40–200 Hz`, krok `5 Hz`, výchozí `85 Hz`)* — Butterworthova horní propust 2. řádu, která ještě před měřením LUFS potlačí sub-basové dunění pod nastaveným prahem (malé reproduktory hluboké basy pod ~100 Hz nezahrají, pouze je zkreslují).
+    * *Nižší hodnota (`40–70 Hz`):* zachová více hlubokých basů a „těla“ hlasu — působí plněji na sluchátkách, ale u hlubších hlasů může v malém reproduktoru telefonu dál dunět nebo spouštět jeho interní omezovač.
+    * *Vyšší hodnota (`110–200 Hz`):* výrazněji čistí zahuhlanost a dunění a nejvíc odlehčuje mobilnímu reproduktoru; nad ~`130–150 Hz` už ale začíná hlas znít tenčeji až „telefonicky“ (zvlášť u hlubokých mužských hlasů).
+    * *Doporučení:* `80–100 Hz` pro běžný hlas, případně `105–120 Hz` pro velmi basový hlas poslouchaný z reproduktoru mobilu.
+  * **`Strop dynamického limiteru (dBFS)` (`limiter_ceiling_db`)** *(rozsah `-6,0` až `-0,5 dBFS`, krok `0,5 dBFS`, výchozí `-1,5 dBFS`)* — plynulý lookahead obálkový limiter (~6 ms předvýhled, ~60 ms doznění), který nahrazuje ostrý tvarovač špiček (`tanh`) a plynule snižuje zisk na hlasitých přechodech bez vnášení chraptivého zkreslení do vyšších frekvencí.
+    * *Nižší (zápornější) hodnota (`-6,0` až `-3,0 dBFS`):* nechává velkou rezervu pod `0 dBFS`, takže spolehlivě eliminuje i případné MP3 překmity a šetří reproduktor telefonu; výsledný zvuk je ale celkově tišší a při vyšším `target_lufs` výrazněji srovnává špičky (menší dynamika).
+    * *Vyšší hodnota (blíže k `0 dBFS`, tj. `-1,0` až `-0,5 dBFS`):* umožňuje hlasitější špičky a zachovává živější dynamiku na sluchátkách, ale nechává jen minimální rezervu pro MP3 enkódování a při vysoké hlasitosti na mobilu (nebo vyšším `target_lufs`) může snáze rozehrát chraplavý omezovač v telefonu.
+    * *Doporučení:* `-2,0` až `-1,5 dBFS` (v kombinaci s cílovou hlasitostí `-18` až `-16 LUFS`).
 * **`Normalizace textu` (`use_textnorm`)** *(výchozí: zapnuto)*
   Před čtením převede psané značky na mluvená slova:
   * odstranění neviditelných rozdělovníků slov (`\u00ad`),
@@ -356,7 +366,7 @@ Přeměna textu na zvuk v prohlížeči probíhá v těchto pěti krocích:
    * `<hash textu>` je otisk výsledného normalizovaného textu po průchodu slovníkem.
    * **Výsledek:** Jakákoli změna hlasu, pauzy, emocí **nebo jediného písmena ze slovníku** vytvoří nový klíč. Nikdy tedy nezazní zastaralý blok se starou výslovností.
 4. **Fronta WebGPU (`js/zonos-engine.js`)**: požadavky na grafický čip jdou vždy postupně za sebou, aby se nepřetížil. Zrušené úlohy se okamžitě přeruší přes `AbortController`.
-5. **Úprava zvuku (`js/audio-norm.js`)**: vygenerovaný zvuk projde srovnáním hlasitosti (LUFS) s měkkým omezením špiček, přidá se ticho podle konce věty/odstavce/kapitoly a výsledek se zkomprimuje do 96 kbps mono MP3.
+5. **Úprava zvuku (`js/audio-norm.js`)**: vygenerovaný zvuk projde volitelným filtrem proti dunění (HPF) a srovnáním hlasitosti (LUFS) s dynamickým nebo měkkým omezením špiček, přidá se ticho podle konce věty/odstavce/kapitoly a výsledek se zkomprimuje do 128 kbps mono MP3.
 
 ---
 

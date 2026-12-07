@@ -8,7 +8,7 @@
 //    drops the media playback session during micro-transitions between chunks or brief synthesis waits.
 //    As soon as the user pauses or stops, BOTH audio elements pause immediately so Lock Screen state matches.
 // 3. Lookahead Pre-Buffer Queue renders chunks ahead (default 10 chunks ahead on iOS, 5 on desktop)
-//    and stores normalized 96 kbps mono MP3s in IndexedDB ('audio_cache'). A dedicated `prebufferChapter()` mode
+//    and stores normalized 128 kbps mono MP3s in IndexedDB ('audio_cache'). A dedicated `prebufferChapter()` mode
 //    renders the whole chapter ahead (holding Screen Wake Lock while unlocked) so iOS Metal's background
 //    WebGPU restrictions never interrupt locked-screen listening!
 // 4. Full MediaSession API integration: Lock Screen / Control Center / AirPods metadata & transport controls.
@@ -386,6 +386,9 @@ export class AudiobookPlayer {
             normalizeLoudness: this.profile.normalize_chunk_loudness !== false,
             targetLufs: Number(this.profile.target_lufs ?? -18.0),
             pauseAfterMs,
+            voiceCleanupEnabled: Boolean(this.profile.voice_cleanup_enabled),
+            highpassHz: Number(this.profile.highpass_hz ?? 85),
+            limiterCeilingDb: Number(this.profile.limiter_ceiling_db ?? -1.5),
             format: 'mp3',
           });
 

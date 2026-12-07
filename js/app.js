@@ -54,7 +54,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -1403,6 +1403,16 @@ function syncLaciGuardUI() {
   if (hint) hint.hidden = !laciOn;
 }
 
+function syncVoiceCleanupUI() {
+  const cleanupOn = Boolean($('#pf-voice-cleanup')?.checked);
+  const fieldsBox = $('#pf-voice-cleanup-fields');
+  if (fieldsBox) fieldsBox.hidden = !cleanupOn;
+  const hpfInput = $('#pf-highpass-hz');
+  if (hpfInput) hpfInput.disabled = !cleanupOn;
+  const ceilInput = $('#pf-limiter-ceiling');
+  if (ceilInput) ceilInput.disabled = !cleanupOn;
+}
+
 function loadProfileIntoForm(prof) {
   if (!prof) return;
   const caps = state.cloningCaps;
@@ -1440,6 +1450,9 @@ function loadProfileIntoForm(prof) {
   $('#pf-pause-chapter').value = Number(prof.chapter_pause_ms ?? 1400);
   $('#pf-target-lufs').value = Number(prof.target_lufs ?? -18.0);
   $('#pf-norm-lufs').checked = prof.normalize_chunk_loudness !== false;
+  $('#pf-voice-cleanup').checked = Boolean(prof.voice_cleanup_enabled);
+  $('#pf-highpass-hz').value = Number(prof.highpass_hz ?? 85);
+  $('#pf-limiter-ceiling').value = Number(prof.limiter_ceiling_db ?? -1.5);
   $('#pf-use-textnorm').checked = prof.use_textnorm !== false;
   $('#pf-use-custom-dict').checked = prof.use_custom_dict !== false;
   $('#pf-test-text').value = prof.test_text || t('profiles.defaultTestText');
@@ -1476,6 +1489,7 @@ function loadProfileIntoForm(prof) {
 
   renderControlSliders(prof.controls || {});
   syncLaciGuardUI();
+  syncVoiceCleanupUI();
 }
 
 function collectProfileFromForm(baseProf) {
@@ -1529,6 +1543,9 @@ function collectProfileFromForm(baseProf) {
     chapter_pause_ms: readNumberInput('#pf-pause-chapter', 1400, { min: 0, max: 8000, integer: true }),
     target_lufs: readNumberInput('#pf-target-lufs', -18.0, { min: -28, max: -12 }),
     normalize_chunk_loudness: $('#pf-norm-lufs').checked,
+    voice_cleanup_enabled: $('#pf-voice-cleanup').checked,
+    highpass_hz: readNumberInput('#pf-highpass-hz', 85, { min: 40, max: 200, integer: true }),
+    limiter_ceiling_db: readNumberInput('#pf-limiter-ceiling', -1.5, { min: -6.0, max: -0.5 }),
     use_textnorm: $('#pf-use-textnorm').checked,
     use_custom_dict: $('#pf-use-custom-dict').checked,
     test_text: $('#pf-test-text').value,
@@ -2932,6 +2949,7 @@ async function init() {
 
   $('#pf-cond-mode').addEventListener('change', syncConditioningControlsState);
   $('#pf-laci').addEventListener('change', syncLaciGuardUI);
+  $('#pf-voice-cleanup').addEventListener('change', syncVoiceCleanupUI);
   $('#btn-reset-controls').addEventListener('click', () => renderControlSliders({}));
 
   async function applyActiveProfileChange(profileToLoad = null) {
@@ -2982,6 +3000,9 @@ async function init() {
     chapter_pause_ms: 1400,
     normalize_chunk_loudness: true,
     target_lufs: -18.0,
+    voice_cleanup_enabled: false,
+    highpass_hz: 85,
+    limiter_ceiling_db: -1.5,
   };
 
   function createDefaultProfile() {
@@ -3201,6 +3222,9 @@ async function init() {
       const { wavBuffer: normWav } = processChunkWav(wavBuffer, {
         normalizeLoudness: draft.normalize_chunk_loudness !== false,
         targetLufs: draft.target_lufs ?? -18.0,
+        voiceCleanupEnabled: Boolean(draft.voice_cleanup_enabled),
+        highpassHz: Number(draft.highpass_hz ?? 85),
+        limiterCeilingDb: Number(draft.limiter_ceiling_db ?? -1.5),
         pauseAfterMs: 150,
       });
       if (samplePreviewBlobUrl) {
