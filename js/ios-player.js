@@ -87,6 +87,7 @@ export class AudiobookPlayer {
     this._lookaheadAbortController = null;
     this._lookaheadToken = 0;
     this._wakeLock = null;
+    this._wakeLockPending = false;
     this._unlocked = false;
     this._activePlaybackReady = false;
 
@@ -107,6 +108,7 @@ export class AudiobookPlayer {
     });
 
     this.mainAudio.addEventListener('timeupdate', () => {
+      if (!this._activePlaybackReady) return;
       this._updateMediaPositionState();
       this._emit('timeupdate', {
         currentTime: this.mainAudio.currentTime || 0,
@@ -209,16 +211,24 @@ export class AudiobookPlayer {
   }
 
   async _acquireWakeLock() {
-    if (!this.keepScreenAwake || !('wakeLock' in navigator)) return;
+    if (!this.keepScreenAwake || !('wakeLock' in navigator) || this._wakeLock || this._wakeLockPending) return;
+    this._wakeLockPending = true;
     try {
-      if (!this._wakeLock) {
-        this._wakeLock = await navigator.wakeLock.request('screen');
-        this._wakeLock.addEventListener('release', () => {
-          this._wakeLock = null;
-        });
+      const sentinel = await navigator.wakeLock.request('screen');
+      if (!this.playing && !this.prebufferingChapter) {
+        await sentinel?.release?.().catch(() => {});
+        return;
       }
+      this._wakeLock = sentinel;
+      this._wakeLock.addEventListener('release', () => {
+        if (this._wakeLock === sentinel) {
+          this._wakeLock = null;
+        }
+      });
     } catch {
       /* ignore wakeLock denial */
+    } finally {
+      this._wakeLockPending = false;
     }
   }
 
@@ -245,13 +255,13 @@ export class AudiobookPlayer {
   }
 
   async _releaseWakeLock() {
-    if (this._wakeLock) {
-      try {
-        await this._wakeLock.release();
-      } catch {
-        /* ignore */
-      }
-      this._wakeLock = null;
+    const sentinel = this._wakeLock;
+    if (!sentinel) return;
+    this._wakeLock = null;
+    try {
+      await sentinel.release();
+    } catch {
+      /* ignore */
     }
   }
 
@@ -303,6 +313,26 @@ export class AudiobookPlayer {
     if ((changedChapter || changedProfile || changedChunks) && this.prebufferingChapter) {
       this.cancelPrebuffer();
     }
+    if (!book && this.playing) {
+      this.pause();
+    }
+    if (!book || ((changedChapter || changedProfile || changedChunks) && !this.playing)) {
+      if (this._currentBlobUrl) {
+        URL.revokeObjectURL(this._currentBlobUrl);
+        this._currentBlobUrl = null;
+      }
+      this._loadedChunkKey = null;
+      if (this.mainAudio && !this.playing) {
+        this.mainAudio.removeAttribute?.('src');
+        if (typeof this.mainAudio.load === 'function') {
+          try {
+            this.mainAudio.load();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
     this.book = book;
     this.chapterIndex = chapterIndex;
     this.chunks = nextChunks;
@@ -349,8 +379,13 @@ export class AudiobookPlayer {
     if (signal?.aborted) {
       throw new DOMException('The operation was aborted.', 'AbortError');
     }
+    const snapBookId = this.book.id;
+    const snapBookLanguage = this.book.language || 'cs';
+    const snapChapterIndex = this.chapterIndex;
+    const snapTotalChunks = this.chunks.length;
+    const snapProfile = { ...this.profile };
     const chunk = this.chunks[targetChunkIndex];
-    const sig = computeProfileSignature(this.profile);
+    const sig = computeProfileSignature(snapProfile);
     const cacheKey = this._chunkCacheKey(targetChunkIndex, sig);
 
     const cached = await getCachedChunkAudio(cacheKey);
@@ -364,38 +399,51 @@ export class AudiobookPlayer {
       const ctrl = new AbortController();
       const promise = (async () => {
         this.synthesizing = true;
-        this._emit('synth-start', { chunkIndex: targetChunkIndex, totalChunks: this.chunks.length });
+        this._emit('synth-start', { chunkIndex: targetChunkIndex, totalChunks: snapTotalChunks });
         try {
           const { wavBuffer: rawWav, warnings } = await this.zonos.synthesizeWav(
             chunk.normalizedText,
-            this.profile,
+            snapProfile,
             {
-              bookLanguage: this.book.language || 'cs',
+              bookLanguage: snapBookLanguage,
               signal: ctrl.signal,
             }
           );
 
-          const isLastInChapter = targetChunkIndex === this.chunks.length - 1;
-          const pauseAfterMs = isLastInChapter
-            ? Number(this.profile.chapter_pause_ms ?? 1400)
+          const isLastInChapter = targetChunkIndex === snapTotalChunks - 1;
+          const rawPauseAfterMs = isLastInChapter
+            ? Number(snapProfile.chapter_pause_ms ?? 1400)
             : chunk.endsParagraph
-              ? Number(this.profile.paragraph_pause_ms ?? 650)
-              : Number(this.profile.sentence_pause_ms ?? 250);
+              ? Number(snapProfile.paragraph_pause_ms ?? 650)
+              : Number(snapProfile.sentence_pause_ms ?? 250);
+          const pauseAfterMs = Number.isFinite(rawPauseAfterMs)
+            ? Math.max(0, Math.min(30_000, rawPauseAfterMs))
+            : isLastInChapter
+              ? 1400
+              : chunk.endsParagraph
+                ? 650
+                : 250;
 
           const processed = processChunkAudio(rawWav, {
-            normalizeLoudness: this.profile.normalize_chunk_loudness !== false,
-            targetLufs: Number(this.profile.target_lufs ?? -18.0),
+            normalizeLoudness: snapProfile.normalize_chunk_loudness !== false,
+            targetLufs: Number.isFinite(Number(snapProfile.target_lufs))
+              ? Number(snapProfile.target_lufs)
+              : -18.0,
             pauseAfterMs,
-            voiceCleanupEnabled: Boolean(this.profile.voice_cleanup_enabled),
-            highpassHz: Number(this.profile.highpass_hz ?? 85),
-            limiterCeilingDb: Number(this.profile.limiter_ceiling_db ?? -1.5),
+            voiceCleanupEnabled: Boolean(snapProfile.voice_cleanup_enabled),
+            highpassHz: Number.isFinite(Number(snapProfile.highpass_hz))
+              ? Number(snapProfile.highpass_hz)
+              : 85,
+            limiterCeilingDb: Number.isFinite(Number(snapProfile.limiter_ceiling_db))
+              ? Number(snapProfile.limiter_ceiling_db)
+              : -1.5,
             format: 'mp3',
           });
 
           await putCachedChunkAudio({
             key: cacheKey,
-            bookId: this.book.id,
-            chapterIndex: this.chapterIndex,
+            bookId: snapBookId,
+            chapterIndex: snapChapterIndex,
             chunkIndex: targetChunkIndex,
             profileSig: sig,
             audioBuffer: processed.audioBuffer,

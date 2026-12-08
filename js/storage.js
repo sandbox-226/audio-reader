@@ -2,20 +2,36 @@
 // + Cache Storage & Persistent Storage inspection for ZONOS3-Mini WebGPU model shards.
 
 const DB_NAME = 'epub-zonos-reader-v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 export const APP_SHELL_CACHE_PREFIX = 'epub-zonos-shell-';
 export const ZONOS_MODEL_CACHE_PREFIX = 'zonos3-web-models-';
 export const ZONOS_ACTIVE_MODEL_CACHE = 'zonos3-web-models-v6';
 
 let dbPromise = null;
 let _modelCacheMemo = null;
+let _modelCacheInspectPromise = null;
+let _shardSizeMemo = new Map();
+let _shardSizeMemoLoaded = false;
+let _audioCacheTotalBytes = null;
+let _audioCacheMetaReady = false;
+let _audioCacheMetaSyncPromise = null;
+let _audioCacheGeneration = 0;
 
 export function invalidateModelDiskCacheMemo() {
   _modelCacheMemo = null;
+  _modelCacheInspectPromise = null;
 }
 
 export function resetDbConnectionForTests() {
   dbPromise = null;
+  _modelCacheMemo = null;
+  _modelCacheInspectPromise = null;
+  _shardSizeMemo = new Map();
+  _shardSizeMemoLoaded = false;
+  _audioCacheTotalBytes = null;
+  _audioCacheMetaReady = false;
+  _audioCacheMetaSyncPromise = null;
+  _audioCacheGeneration = 0;
 }
 
 function openDb() {
@@ -42,6 +58,11 @@ function openDb() {
         ac.createIndex('bookId', 'bookId', { unique: false });
         ac.createIndex('createdAt', 'createdAt', { unique: false });
       }
+      if (!db.objectStoreNames.contains('audio_cache_meta')) {
+        const acm = db.createObjectStore('audio_cache_meta', { keyPath: 'key' });
+        acm.createIndex('bookId', 'bookId', { unique: false });
+        acm.createIndex('createdAt', 'createdAt', { unique: false });
+      }
       if (!db.objectStoreNames.contains('settings')) {
         db.createObjectStore('settings', { keyPath: 'key' });
       }
@@ -50,9 +71,17 @@ function openDb() {
       const db = req.result;
       db.onclose = () => {
         dbPromise = null;
+        _audioCacheMetaReady = false;
+        _audioCacheTotalBytes = null;
+        _audioCacheMetaSyncPromise = null;
+        _audioCacheGeneration += 1;
       };
       db.onversionchange = () => {
         dbPromise = null;
+        _audioCacheMetaReady = false;
+        _audioCacheTotalBytes = null;
+        _audioCacheMetaSyncPromise = null;
+        _audioCacheGeneration += 1;
         try {
           db.close();
         } catch {
@@ -140,7 +169,37 @@ export async function saveBookRecord(record) {
 
 export async function listBookSummaries() {
   const db = await openDb();
-  const rows = await txReq('books', 'readonly', (s) => s.getAll());
+  const summaries = await new Promise((resolve, reject) => {
+    const tx = db.transaction('books', 'readonly');
+    const store = tx.objectStore('books');
+    if (typeof store.openCursor === 'function') {
+      const out = [];
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const { epubBytes: _bytes, coverDataUrl: _cover, ...summary } = cursor.value || {};
+          if (summary.id) out.push(summary);
+          cursor.continue();
+        }
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve(out);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+      return;
+    }
+    const req = store.getAll();
+    let rows = [];
+    req.onsuccess = () => {
+      rows = req.result || [];
+    };
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () =>
+      resolve(rows.map(({ epubBytes: _bytes, coverDataUrl: _cover, ...summary }) => summary));
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+  });
   const progressById = new Map();
   if (hasProgressStore(db)) {
     try {
@@ -152,8 +211,8 @@ export async function listBookSummaries() {
       /* ignore */
     }
   }
-  return (rows || [])
-    .map(({ epubBytes: _bytes, ...summary }) => {
+  return summaries
+    .map((summary) => {
       const prog = progressById.get(summary.id);
       if (prog && String(prog.updatedAt || '') >= String(summary.updatedAt || '')) {
         return {
@@ -195,9 +254,10 @@ export async function updateBookProgress(bookId, chapterIndex, chunkIndex) {
       const tx = db.transaction(['books', 'book_progress'], 'readwrite');
       const booksStore = tx.objectStore('books');
       const progStore = tx.objectStore('book_progress');
-      const getReq = booksStore.get(bookId);
-      getReq.onsuccess = () => {
-        if (getReq.result) {
+      const checkReq =
+        typeof booksStore.getKey === 'function' ? booksStore.getKey(bookId) : booksStore.get(bookId);
+      checkReq.onsuccess = () => {
+        if (checkReq.result !== undefined && checkReq.result !== null) {
           progStore.put({
             id: bookId,
             currentChapter: chapterIndex,
@@ -206,7 +266,7 @@ export async function updateBookProgress(bookId, chapterIndex, chunkIndex) {
           });
         }
       };
-      getReq.onerror = () => reject(getReq.error);
+      checkReq.onerror = () => reject(checkReq.error);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
@@ -439,15 +499,116 @@ function getRecordByteLength(rec) {
   return rec.audioBuffer?.byteLength || rec.wavBuffer?.byteLength || 0;
 }
 
+function hasAudioCacheMetaStore(db) {
+  try {
+    return Boolean(db?.version >= 3 && db.objectStoreNames?.contains?.('audio_cache_meta'));
+  } catch {
+    return false;
+  }
+}
+
+function makeAudioCacheMetaEntry({ key, bookId, chapterIndex, byteLength, createdAt }) {
+  return {
+    key,
+    bookId,
+    chapterIndex,
+    byteLength: Number(byteLength) || 0,
+    createdAt: Number(createdAt) || 0,
+  };
+}
+
+async function ensureAudioCacheMetaSynced(db) {
+  if (_audioCacheMetaReady || !hasAudioCacheMetaStore(db)) return;
+  if (_audioCacheMetaSyncPromise) return _audioCacheMetaSyncPromise;
+  _audioCacheMetaSyncPromise = (async () => {
+    const counts = await new Promise((resolve, reject) => {
+      const tx = db.transaction(['audio_cache', 'audio_cache_meta'], 'readonly');
+      const audioStore = tx.objectStore('audio_cache');
+      const metaStore = tx.objectStore('audio_cache_meta');
+      if (
+        typeof metaStore.count !== 'function' ||
+        typeof audioStore.count !== 'function' ||
+        typeof audioStore.openCursor !== 'function'
+      ) {
+        tx.oncomplete = () => resolve({ unsupported: true, metaCount: 0, audioCount: 0 });
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+        return;
+      }
+      let metaCount = 0;
+      let audioCount = 0;
+      const mReq = metaStore.count();
+      const aReq = audioStore.count();
+      mReq.onsuccess = () => {
+        metaCount = Number(mReq.result) || 0;
+      };
+      aReq.onsuccess = () => {
+        audioCount = Number(aReq.result) || 0;
+      };
+      mReq.onerror = () => reject(mReq.error);
+      aReq.onerror = () => reject(aReq.error);
+      tx.oncomplete = () => resolve({ unsupported: false, metaCount, audioCount });
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+    });
+
+    if (counts.unsupported || counts.audioCount === 0 || counts.metaCount >= counts.audioCount) {
+      _audioCacheMetaReady = true;
+      return;
+    }
+
+    // One-time v2 -> v3 metadata backfill, streaming one record at a time without retaining buffers
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['audio_cache', 'audio_cache_meta'], 'readwrite');
+      const audioStore = tx.objectStore('audio_cache');
+      const metaStore = tx.objectStore('audio_cache_meta');
+      const req = audioStore.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          const rec = cursor.value;
+          if (rec?.key !== undefined) {
+            metaStore.put(
+              makeAudioCacheMetaEntry({
+                key: rec.key,
+                bookId: rec.bookId,
+                chapterIndex: rec.chapterIndex,
+                byteLength: getRecordByteLength(rec),
+                createdAt: rec.createdAt,
+              })
+            );
+          }
+          cursor.continue();
+        }
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+    });
+    _audioCacheMetaReady = true;
+  })();
+  try {
+    await _audioCacheMetaSyncPromise;
+  } finally {
+    _audioCacheMetaSyncPromise = null;
+  }
+}
+
 export async function getCachedChunkAudio(key) {
   return (await txReq('audio_cache', 'readonly', (s) => s.get(key))) || null;
 }
 
 export async function getAudioCacheStats() {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('audio_cache', 'readonly');
-    const store = tx.objectStore('audio_cache');
+  const useMeta = hasAudioCacheMetaStore(db);
+  if (useMeta) {
+    await ensureAudioCacheMetaSynced(db);
+  }
+  const storeName = useMeta ? 'audio_cache_meta' : 'audio_cache';
+  const stats = await new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const store = tx.objectStore(storeName);
     let count = 0;
     let totalBytes = 0;
     if (typeof store.openCursor !== 'function') {
@@ -468,6 +629,8 @@ export async function getAudioCacheStats() {
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
   });
+  _audioCacheTotalBytes = stats.totalBytes;
+  return stats;
 }
 
 export async function pruneAudioCache({
@@ -477,14 +640,19 @@ export async function pruneAudioCache({
   protectChapterIndex = null,
 } = {}) {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('audio_cache', 'readwrite');
-    const store = tx.objectStore('audio_cache');
-    if (typeof store.index !== 'function') {
+  const useMeta = hasAudioCacheMetaStore(db);
+  if (useMeta) {
+    await ensureAudioCacheMetaSynced(db);
+  }
+  const res = await new Promise((resolve, reject) => {
+    const tx = db.transaction(useMeta ? ['audio_cache', 'audio_cache_meta'] : 'audio_cache', 'readwrite');
+    const audioStore = tx.objectStore('audio_cache');
+    const scanStore = useMeta ? tx.objectStore('audio_cache_meta') : audioStore;
+    if (typeof scanStore.index !== 'function') {
       resolve({ evictedCount: 0, freedBytes: 0, remainingBytes: 0 });
       return;
     }
-    const idx = store.index('createdAt');
+    const idx = scanStore.index('createdAt');
     const entries = [];
     let totalBytes = 0;
     let evictedCount = 0;
@@ -512,7 +680,8 @@ export async function pruneAudioCache({
         for (const entry of entries) {
           if (freedBytes >= bytesToFree) break;
           if (entry.protected || entry.key === undefined) continue;
-          store.delete(entry.key);
+          audioStore.delete(entry.key);
+          if (useMeta) scanStore.delete(entry.key);
           freedBytes += entry.bytes;
           evictedCount += 1;
         }
@@ -528,6 +697,9 @@ export async function pruneAudioCache({
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
   });
+  _audioCacheGeneration += 1;
+  _audioCacheTotalBytes = res.remainingBytes;
+  return res;
 }
 
 export async function putCachedChunkAudio({
@@ -545,10 +717,44 @@ export async function putCachedChunkAudio({
   const buf = audioBuffer || wavBuffer;
   const mime = mimeType || (audioBuffer ? 'audio/mpeg' : 'audio/wav');
   const byteLength = buf?.byteLength || 0;
+  const createdAt = Date.now();
 
-  const writeRecord = () =>
-    txReq('audio_cache', 'readwrite', (s) =>
-      s.put({
+  const db = await openDb();
+  if (hasAudioCacheMetaStore(db)) {
+    await ensureAudioCacheMetaSynced(db);
+  }
+
+  const writeRecord = async () => {
+    const curDb = await openDb();
+    const useMeta = hasAudioCacheMetaStore(curDb);
+    if (!useMeta) {
+      await txReq('audio_cache', 'readwrite', (s) =>
+        s.put({
+          key,
+          bookId,
+          chapterIndex,
+          chunkIndex,
+          profileSig,
+          audioBuffer: buf,
+          mimeType: mime,
+          durationSec,
+          byteLength,
+          createdAt,
+        })
+      );
+      return 0;
+    }
+    return new Promise((resolve, reject) => {
+      const tx = curDb.transaction(['audio_cache', 'audio_cache_meta'], 'readwrite');
+      const audioStore = tx.objectStore('audio_cache');
+      const metaStore = tx.objectStore('audio_cache_meta');
+      let prevByteLength = 0;
+      const prevReq = metaStore.get(key);
+      prevReq.onsuccess = () => {
+        prevByteLength = prevReq.result ? getRecordByteLength(prevReq.result) : 0;
+      };
+      prevReq.onerror = () => reject(prevReq.error);
+      audioStore.put({
         key,
         bookId,
         chapterIndex,
@@ -558,12 +764,27 @@ export async function putCachedChunkAudio({
         mimeType: mime,
         durationSec,
         byteLength,
-        createdAt: Date.now(),
-      })
-    );
+        createdAt,
+      });
+      metaStore.put(
+        makeAudioCacheMetaEntry({
+          key,
+          bookId,
+          chapterIndex,
+          byteLength,
+          createdAt,
+        })
+      );
+      tx.oncomplete = () => resolve(prevByteLength);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+    });
+  };
 
+  const genBeforeWrite = _audioCacheGeneration;
+  let prevByteLength = 0;
   try {
-    await writeRecord();
+    prevByteLength = await writeRecord();
   } catch (err) {
     if (err?.name === 'QuotaExceededError') {
       await pruneAudioCache({
@@ -572,13 +793,23 @@ export async function putCachedChunkAudio({
         protectBookId: bookId,
         protectChapterIndex: chapterIndex,
       }).catch(() => {});
-      await writeRecord();
+      prevByteLength = await writeRecord();
     } else {
       throw err;
     }
   }
 
-  if (typeof maxCacheBytes === 'number' && maxCacheBytes >= 0) {
+  if (_audioCacheGeneration !== genBeforeWrite) {
+    _audioCacheTotalBytes = null;
+  } else if (_audioCacheTotalBytes !== null) {
+    _audioCacheTotalBytes = Math.max(0, _audioCacheTotalBytes + byteLength - prevByteLength);
+  }
+
+  if (
+    typeof maxCacheBytes === 'number' &&
+    maxCacheBytes >= 0 &&
+    (_audioCacheTotalBytes === null || _audioCacheTotalBytes > maxCacheBytes)
+  ) {
     try {
       await pruneAudioCache({
         maxBytes: maxCacheBytes,
@@ -610,11 +841,14 @@ export async function countChapterCachedChunks(bookId, chapterIndex, chunksOrCou
   return new Promise((resolve, reject) => {
     const tx = db.transaction('audio_cache', 'readonly');
     const store = tx.objectStore('audio_cache');
+    const useGetKey = typeof store.getKey === 'function';
     let count = 0;
     for (const k of keys) {
-      const req = store.get(k);
+      const req = useGetKey ? store.getKey(k) : store.get(k);
       req.onsuccess = () => {
-        if (extractCachedAudio(req.result)) count++;
+        if (useGetKey ? req.result !== undefined : extractCachedAudio(req.result)) {
+          count++;
+        }
       };
       req.onerror = () => reject(req.error);
     }
@@ -626,32 +860,66 @@ export async function countChapterCachedChunks(bookId, chapterIndex, chunksOrCou
 
 export async function clearBookAudioCache(bookId) {
   const db = await openDb();
+  const useMeta = hasAudioCacheMetaStore(db);
   await new Promise((resolve, reject) => {
-    const tx = db.transaction('audio_cache', 'readwrite');
-    const store = tx.objectStore('audio_cache');
-    const idx = store.index('bookId');
+    const tx = db.transaction(useMeta ? ['audio_cache', 'audio_cache_meta'] : 'audio_cache', 'readwrite');
+    const audioStore = tx.objectStore('audio_cache');
+    const metaStore = useMeta ? tx.objectStore('audio_cache_meta') : null;
+    const idx = audioStore.index('bookId');
     const req = idx.openKeyCursor(IDBKeyRange.only(bookId));
     req.onsuccess = () => {
       const cursor = req.result;
       if (cursor) {
-        store.delete(cursor.primaryKey);
+        audioStore.delete(cursor.primaryKey);
+        if (metaStore) metaStore.delete(cursor.primaryKey);
         cursor.continue();
       }
     };
     req.onerror = () => reject(req.error);
+    if (metaStore) {
+      const metaIdx = metaStore.index('bookId');
+      const metaReq = metaIdx.openKeyCursor(IDBKeyRange.only(bookId));
+      metaReq.onsuccess = () => {
+        const cursor = metaReq.result;
+        if (cursor) {
+          metaStore.delete(cursor.primaryKey);
+          cursor.continue();
+        }
+      };
+      metaReq.onerror = () => reject(metaReq.error);
+    }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
   });
+  _audioCacheGeneration += 1;
+  _audioCacheTotalBytes = null;
 }
 
 export async function clearAllAudioCache() {
-  await txReq('audio_cache', 'readwrite', (s) => s.clear());
+  const db = await openDb();
+  const useMeta = hasAudioCacheMetaStore(db);
+  if (!useMeta) {
+    await txReq('audio_cache', 'readwrite', (s) => s.clear());
+  } else {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['audio_cache', 'audio_cache_meta'], 'readwrite');
+      tx.objectStore('audio_cache').clear();
+      tx.objectStore('audio_cache_meta').clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+    });
+  }
+  _audioCacheGeneration += 1;
+  _audioCacheTotalBytes = 0;
 }
 
 // ------------------------------------------------------------------ ZONOS3 Model Disk Cache (Cache Storage)
 export async function requestPersistentStorage() {
-  if (!navigator.storage?.persist) return { supported: false, persisted: false };
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
+    return { supported: false, persisted: false };
+  }
   try {
     const already = await navigator.storage.persisted();
     if (already) return { supported: true, persisted: true };
@@ -662,84 +930,156 @@ export async function requestPersistentStorage() {
   }
 }
 
+async function measureResponseBytesStreaming(res) {
+  const cl = Number(res.headers?.get?.('content-length') || 0);
+  if (cl > 0) {
+    await res.body?.cancel?.().catch(() => {});
+    return cl;
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value?.byteLength || 0;
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    return total;
+  }
+  return (await res.blob()).size;
+}
+
 export async function inspectModelDiskCache({ forceRefresh = false } = {}) {
-  if (!forceRefresh && _modelCacheMemo && Date.now() - _modelCacheMemo.ts < 5000) {
+  if (!forceRefresh && _modelCacheMemo && Date.now() - _modelCacheMemo.ts < 30000) {
     return { ..._modelCacheMemo.info };
   }
-  const info = {
-    cacheApiAvailable: typeof caches !== 'undefined',
-    hasCachedShards: false,
-    hasSpkCached: false,
-    hasRefEncoderCached: false,
-    shardCount: 0,
-    cachedBytes: 0,
-    baseModelBytes: 0,
-    persisted: false,
-    quotaBytes: null,
-    usageBytes: null,
-    freeQuotaBytes: null,
-  };
-
-  if (navigator.storage?.persisted) {
-    try {
-      info.persisted = await navigator.storage.persisted();
-    } catch {
-      /* ignore */
-    }
+  if (!forceRefresh && _modelCacheInspectPromise) {
+    return _modelCacheInspectPromise.then((res) => ({ ...res }));
   }
-  if (navigator.storage?.estimate) {
-    try {
-      const est = await navigator.storage.estimate();
-      info.quotaBytes = est.quota ?? null;
-      info.usageBytes = est.usage ?? null;
-      if (typeof info.quotaBytes === 'number' && info.quotaBytes > 0) {
-        info.freeQuotaBytes = Math.max(0, info.quotaBytes - (info.usageBytes || 0));
+
+  const runPromise = (async () => {
+    const info = {
+      cacheApiAvailable: typeof caches !== 'undefined',
+      hasCachedShards: false,
+      hasSpkCached: false,
+      hasRefEncoderCached: false,
+      shardCount: 0,
+      cachedBytes: 0,
+      baseModelBytes: 0,
+      persisted: false,
+      quotaBytes: null,
+      usageBytes: null,
+      freeQuotaBytes: null,
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.storage?.persisted) {
+      try {
+        info.persisted = await navigator.storage.persisted();
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
     }
-  }
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      try {
+        const est = await navigator.storage.estimate();
+        info.quotaBytes = est.quota ?? null;
+        info.usageBytes = est.usage ?? null;
+        if (typeof info.quotaBytes === 'number' && info.quotaBytes > 0) {
+          info.freeQuotaBytes = Math.max(0, info.quotaBytes - (info.usageBytes || 0));
+        }
+      } catch {
+        /* ignore */
+      }
+    }
 
-  if (typeof caches === 'undefined') return info;
+    if (typeof caches === 'undefined') return info;
 
-  try {
-    const keys = await caches.keys();
-    const modelCaches = keys.filter((k) => k.startsWith(ZONOS_MODEL_CACHE_PREFIX));
-    let hasEncoder = false;
-    let hasTeacher = false;
-    for (const cname of modelCaches) {
-      const cache = await caches.open(cname);
-      const reqs = await cache.keys();
-      for (const req of reqs) {
-        const u = req.url || '';
-        if (u.includes('/spk/')) info.hasSpkCached = true;
-        if (u.includes('/encoder/')) hasEncoder = true;
-        if (u.includes('/teacher/')) hasTeacher = true;
-        const res = await cache.match(req);
-        if (!res) continue;
-        info.shardCount += 1;
-        const cl = Number(res.headers.get('content-length') || 0);
-        const entryBytes = cl > 0 ? cl : (await res.blob()).size;
-        info.cachedBytes += entryBytes;
-        const isOptionalAddon =
-          u.includes('/spk/') ||
-          u.includes('/encoder/') ||
-          u.includes('/teacher/') ||
-          u.includes('/edit/') ||
-          u.includes('/aligner/') ||
-          u.includes('/zac-full_mr/');
-        if (!isOptionalAddon) {
-          info.baseModelBytes += entryBytes;
+    if (!_shardSizeMemoLoaded) {
+      _shardSizeMemoLoaded = true;
+      try {
+        const persistedSizes = await getSetting('modelShardSizes', null);
+        if (persistedSizes && typeof persistedSizes === 'object') {
+          for (const [k, v] of Object.entries(persistedSizes)) {
+            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+              _shardSizeMemo.set(k, v);
+            }
+          }
+        }
+      } catch {
+        /* ignore when IDB is unavailable */
+      }
+    }
+
+    let sizesDirty = false;
+    const seenSizeKeys = new Set();
+
+    try {
+      const keys = await caches.keys();
+      const modelCaches = keys.filter((k) => k.startsWith(ZONOS_MODEL_CACHE_PREFIX));
+      let hasEncoder = false;
+      let hasTeacher = false;
+      for (const cname of modelCaches) {
+        const cache = await caches.open(cname);
+        const reqs = await cache.keys();
+        for (const req of reqs) {
+          const u = req.url || '';
+          const sizeKey = `${cname}::${u}`;
+          let entryBytes = _shardSizeMemo.get(sizeKey);
+          if (entryBytes === undefined) {
+            const res = await cache.match(req);
+            if (!res) continue;
+            entryBytes = await measureResponseBytesStreaming(res);
+            _shardSizeMemo.set(sizeKey, entryBytes);
+            sizesDirty = true;
+          }
+          seenSizeKeys.add(sizeKey);
+          if (u.includes('/spk/')) info.hasSpkCached = true;
+          if (u.includes('/encoder/')) hasEncoder = true;
+          if (u.includes('/teacher/')) hasTeacher = true;
+          info.shardCount += 1;
+          info.cachedBytes += entryBytes;
+          const isOptionalAddon =
+            u.includes('/spk/') ||
+            u.includes('/encoder/') ||
+            u.includes('/teacher/') ||
+            u.includes('/edit/') ||
+            u.includes('/aligner/') ||
+            u.includes('/zac-full_mr/');
+          if (!isOptionalAddon) {
+            info.baseModelBytes += entryBytes;
+          }
         }
       }
+      for (const k of Array.from(_shardSizeMemo.keys())) {
+        if (!seenSizeKeys.has(k)) {
+          _shardSizeMemo.delete(k);
+          sizesDirty = true;
+        }
+      }
+      if (sizesDirty) {
+        await setSetting('modelShardSizes', Object.fromEntries(_shardSizeMemo)).catch(() => {});
+      }
+      info.hasRefEncoderCached = hasEncoder && hasTeacher;
+      info.hasCachedShards = info.shardCount > 0 && info.baseModelBytes > 50 * 1024 * 1024;
+    } catch (err) {
+      console.warn('Chyba při kontrole diskové cache modelu:', err);
     }
-    info.hasRefEncoderCached = hasEncoder && hasTeacher;
-    info.hasCachedShards = info.shardCount > 0 && info.baseModelBytes > 50 * 1024 * 1024;
-  } catch (err) {
-    console.warn('Chyba při kontrole diskové cache modelu:', err);
+    _modelCacheMemo = { ts: Date.now(), info };
+    return info;
+  })();
+
+  _modelCacheInspectPromise = runPromise;
+  try {
+    return { ...(await runPromise) };
+  } finally {
+    if (_modelCacheInspectPromise === runPromise) {
+      _modelCacheInspectPromise = null;
+    }
   }
-  _modelCacheMemo = { ts: Date.now(), info };
-  return { ...info };
 }
 
 export async function clearAppShellCaches() {
@@ -757,6 +1097,9 @@ export async function clearAppShellCaches() {
 
 export async function clearModelDiskCache() {
   invalidateModelDiskCacheMemo();
+  _shardSizeMemo.clear();
+  _shardSizeMemoLoaded = true;
+  await setSetting('modelShardSizes', {}).catch(() => {});
   if (typeof caches === 'undefined') return 0;
   const keys = await caches.keys();
   let removed = 0;

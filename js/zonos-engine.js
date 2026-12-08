@@ -365,6 +365,9 @@ export class ZonosBrowserEngine {
 
     // Serialize synthesis requests (WebGPU worker processes one generation at a time)
     this._queue = Promise.resolve();
+    this._gpuProbeMemo = null;
+    this._gpuProbePromise = null;
+    this._webModPromise = null;
   }
 
   setCloningCapabilities(caps) {
@@ -423,36 +426,66 @@ export class ZonosBrowserEngine {
   }
 
   async probeWebGpuSupport() {
+    if (this._gpuProbeMemo) {
+      return { ...this._gpuProbeMemo };
+    }
+    if (this._gpuProbePromise) {
+      return this._gpuProbePromise.then((res) => ({ ...res }));
+    }
     if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) {
       return {
         supported: false,
         reason: 'Tento prohlížeč nemá zapnuté WebGPU (vyžaduje Chrome 121+ na Androidu 12+ / desktopu nebo Safari na iOS 18.2+).',
       };
     }
-    try {
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-      if (!adapter) {
-        return { supported: false, reason: 'WebGPU adaptér nebyl nalezen.' };
+    const probePromise = (async () => {
+      try {
+        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        if (!adapter) {
+          return { supported: false, reason: 'WebGPU adaptér nebyl nalezen.' };
+        }
+        const info = adapter.info || {};
+        const maxStorageBuf = adapter.limits?.maxStorageBufferBindingSize || 0;
+        const maxBuf = Math.max(maxStorageBuf, adapter.limits?.maxBufferSize || 0);
+        this._gpuProbeMemo = {
+          supported: true,
+          vendor: info.vendor || '',
+          architecture: info.architecture || '',
+          description: info.description || info.device || 'WebGPU GPU',
+          maxStorageBufferMB: Math.round(maxStorageBuf / (1024 * 1024)),
+          maxBufferMB: Math.round(maxBuf / (1024 * 1024)),
+          maxBufferBytes: maxBuf,
+        };
+        return { ...this._gpuProbeMemo };
+      } catch (err) {
+        return { supported: false, reason: err?.message || String(err) };
       }
-      const info = adapter.info || {};
-      const maxStorageBuf = adapter.limits?.maxStorageBufferBindingSize || 0;
-      const maxBuf = Math.max(maxStorageBuf, adapter.limits?.maxBufferSize || 0);
-      return {
-        supported: true,
-        vendor: info.vendor || '',
-        architecture: info.architecture || '',
-        description: info.description || info.device || 'WebGPU GPU',
-        maxStorageBufferMB: Math.round(maxStorageBuf / (1024 * 1024)),
-        maxBufferMB: Math.round(maxBuf / (1024 * 1024)),
-        maxBufferBytes: maxBuf,
-      };
-    } catch (err) {
-      return { supported: false, reason: err?.message || String(err) };
+    })();
+    this._gpuProbePromise = probePromise;
+    try {
+      return { ...(await probePromise) };
+    } finally {
+      if (this._gpuProbePromise === probePromise) {
+        this._gpuProbePromise = null;
+      }
     }
+  }
+
+  disposeWebGpu() {
+    try {
+      this._webMod?.engine?.dispose?.();
+    } catch {
+      /* ignore */
+    }
+    this.ready = false;
+    this.loading = false;
   }
 
   configure({ mode, modelsUrl, remoteUrl }) {
     if (mode && mode !== this.mode) {
+      if (this.mode === 'webgpu' && mode === 'remote') {
+        this.disposeWebGpu();
+      }
       this.mode = mode;
       this.ready = false;
       this.lastError = null;
@@ -462,7 +495,7 @@ export class ZonosBrowserEngine {
       if (nextModels !== this.modelsUrl) {
         this.modelsUrl = nextModels;
         if (this.mode === 'webgpu') {
-          this.ready = false;
+          this.disposeWebGpu();
           this.lastError = null;
         }
       }
@@ -520,17 +553,7 @@ export class ZonosBrowserEngine {
         // Request Persistent Storage so Safari/iOS/Chrome keeps the ~1 GB model cache on disk
         await requestPersistentStorage();
 
-        if (!this._webMod) {
-          this._webMod = await import('../web-engine/engine.js');
-          this._webMod.engine.onEncoderProgress((p) => {
-            for (const cb of this._encoderProgressListeners) cb(p);
-          });
-          this._webMod.engine.onFatal((msg) => {
-            this.lastError = msg;
-            this.ready = false;
-            this._emitState();
-          });
-        }
+        await this._ensureWebMod();
 
         await this._webMod.engine.init(
           (progress) => {
@@ -784,18 +807,27 @@ export class ZonosBrowserEngine {
   }
 
   async _ensureWebMod() {
-    if (!this._webMod) {
-      this._webMod = await import('../web-engine/engine.js');
-      this._webMod.engine.onEncoderProgress((p) => {
-        for (const cb of this._encoderProgressListeners) cb(p);
-      });
-      this._webMod.engine.onFatal((msg) => {
-        this.lastError = msg;
-        this.ready = false;
-        this._emitState();
-      });
+    if (this._webMod) return this._webMod;
+    if (!this._webModPromise) {
+      this._webModPromise = import('../web-engine/engine.js')
+        .then((mod) => {
+          this._webMod = mod;
+          mod.engine.onEncoderProgress((p) => {
+            for (const cb of this._encoderProgressListeners) cb(p);
+          });
+          mod.engine.onFatal((msg) => {
+            this.lastError = msg;
+            this.ready = false;
+            this._emitState();
+          });
+          return mod;
+        })
+        .catch((err) => {
+          this._webModPromise = null;
+          throw err;
+        });
     }
-    return this._webMod;
+    return this._webModPromise;
   }
 
   async extractVoiceEmbedding(audioBase64, { filename = 'reference.wav', onProgress = null } = {}) {

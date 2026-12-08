@@ -60,7 +60,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `dictionary` | Custom pronunciation & replacement rules | Initial rules are loaded from [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above configurable limit** (`200 MB – 10 GB`, default **1 GB**; the active chapter is protected during cleanup). |
 | **IndexedDB** | `settings` | Active profile, font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.9` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-1.10` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; automatically deleted once downloaded or aborted. |
 | **localStorage** | `uiLocale` | Interface language (`cs` / `en`) | Instant language selection on page load. |
@@ -156,7 +156,7 @@ Open via **`🎙 Voices`**. Each profile stores voice selection, synthesis tunin
 * **`📥 Import JSON` / `📤 Export JSON`** — import or export a profile `.json` file. When a profile has a precomputed embedding or reference codes, export creates a **portable JSON profile without a bulky WAV file**, requiring **0 MB extra VRAM** on mobile.
 * **`↺ Restore project defaults`** — resets profiles and dictionary back to [`presets/profiles.json`](presets/profiles.json) and [`presets/dictionary.json`](presets/dictionary.json).
 * **`↺ Reset to defaults`** — resets form parameters for the edited profile to new-profile defaults while keeping its name and voice source (saved permanently only when you click Save).
-* **`💾 Save and activate profile`** — saves edits to IndexedDB, activates the profile, and rebuilds the current chapter (cleanly pauses active playback if running).
+* **`💾 Save and activate profile`** — saves edits to IndexedDB, activates the profile, rebuilds the current chapter (cleanly pauses active playback if running), and closes the **Voices** dialog.
 * **`Delete profile`** — removes the selected profile (cannot delete the last remaining profile).
 
 **Built-in default presets:**

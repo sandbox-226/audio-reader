@@ -54,7 +54,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.9';
+const APP_VERSION = '1.10';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -361,6 +361,7 @@ const state = {
   book: null,
   chapterIndex: 0,
   chunks: [],
+  blockToChunk: new Map(),
   activeChunkIndex: 0,
   exporting: false,
   precomputing: false,
@@ -382,6 +383,126 @@ const zonos = new ZonosBrowserEngine();
 let player = null;
 let lastShownWarningKey = '';
 let samplePreviewBlobUrl = null;
+let editingProfileDraft = null;
+const MAX_REF_AUDIO_BYTES = 25 * 1024 * 1024;
+
+const DEFAULT_PROFILE_PARAMS = {
+  conditioning_mode: 'auto',
+  use_textnorm: true,
+  use_custom_dict: true,
+  speaking_rate: null,
+  loudness: null,
+  fmax: null,
+  temperature: 0.75,
+  top_p: 0.69,
+  topk: 80,
+  min_p: 0.0,
+  repetition_penalty: 2.4,
+  repetition_window: 96,
+  speaker_cfg_scale: 1.0,
+  seed: null,
+  laci: false,
+  min_chunk_words: 48,
+  max_chunk_chars: 680,
+  sentence_pause_ms: 250,
+  paragraph_pause_ms: 650,
+  chapter_pause_ms: 1400,
+  normalize_chunk_loudness: true,
+  target_lufs: -18.0,
+  voice_cleanup_enabled: false,
+  highpass_hz: 85,
+  limiter_ceiling_db: -1.5,
+};
+
+function clampProfileNumber(rawVal, fallback, { min = null, max = null, integer = false } = {}) {
+  if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') return fallback;
+  let num = Number(rawVal);
+  if (!Number.isFinite(num)) return fallback;
+  if (integer) num = Math.round(num);
+  if (min !== null) num = Math.max(min, num);
+  if (max !== null) num = Math.min(max, num);
+  return num;
+}
+
+function sanitizeImportedProfile(rawItem) {
+  const item = { ...rawItem };
+  const laci = Boolean(item.laci);
+  item.laci = laci;
+  item.conditioning_mode =
+    item.conditioning_mode === 'embedding' || item.conditioning_mode === 'reference'
+      ? item.conditioning_mode
+      : 'auto';
+  item.speaker_mode = item.speaker_mode === 'clone' ? 'clone' : 'builtin';
+  item.use_textnorm = item.use_textnorm !== false;
+  item.use_custom_dict = item.use_custom_dict !== false;
+  item.normalize_chunk_loudness = item.normalize_chunk_loudness !== false;
+  item.voice_cleanup_enabled = Boolean(item.voice_cleanup_enabled);
+  item.temperature = clampProfileNumber(item.temperature, DEFAULT_PROFILE_PARAMS.temperature, { min: 0, max: 2 });
+  item.top_p = clampProfileNumber(item.top_p, DEFAULT_PROFILE_PARAMS.top_p, { min: 0, max: 1 });
+  item.topk = clampProfileNumber(item.topk, DEFAULT_PROFILE_PARAMS.topk, { min: 0, max: 500, integer: true });
+  item.min_p = clampProfileNumber(item.min_p, DEFAULT_PROFILE_PARAMS.min_p, { min: 0, max: 1 });
+  item.repetition_penalty = clampProfileNumber(item.repetition_penalty, DEFAULT_PROFILE_PARAMS.repetition_penalty, {
+    min: 1.0,
+    max: 5.0,
+  });
+  item.repetition_window = clampProfileNumber(item.repetition_window, DEFAULT_PROFILE_PARAMS.repetition_window, {
+    min: 1,
+    max: 512,
+    integer: true,
+  });
+  item.speaker_cfg_scale = laci
+    ? 1.0
+    : clampProfileNumber(item.speaker_cfg_scale, DEFAULT_PROFILE_PARAMS.speaker_cfg_scale, { min: 0.0, max: 5.0 });
+  item.min_chunk_words = clampProfileNumber(item.min_chunk_words, DEFAULT_PROFILE_PARAMS.min_chunk_words, {
+    min: 0,
+    max: 200,
+    integer: true,
+  });
+  item.max_chunk_chars = clampProfileNumber(item.max_chunk_chars, DEFAULT_PROFILE_PARAMS.max_chunk_chars, {
+    min: 80,
+    max: 1800,
+    integer: true,
+  });
+  item.sentence_pause_ms = clampProfileNumber(item.sentence_pause_ms, DEFAULT_PROFILE_PARAMS.sentence_pause_ms, {
+    min: 0,
+    max: 3000,
+    integer: true,
+  });
+  item.paragraph_pause_ms = clampProfileNumber(item.paragraph_pause_ms, DEFAULT_PROFILE_PARAMS.paragraph_pause_ms, {
+    min: 0,
+    max: 5000,
+    integer: true,
+  });
+  item.chapter_pause_ms = clampProfileNumber(item.chapter_pause_ms, DEFAULT_PROFILE_PARAMS.chapter_pause_ms, {
+    min: 0,
+    max: 8000,
+    integer: true,
+  });
+  item.target_lufs = clampProfileNumber(item.target_lufs, DEFAULT_PROFILE_PARAMS.target_lufs, { min: -28, max: -12 });
+  item.highpass_hz = clampProfileNumber(item.highpass_hz, DEFAULT_PROFILE_PARAMS.highpass_hz, {
+    min: 40,
+    max: 200,
+    integer: true,
+  });
+  item.limiter_ceiling_db = clampProfileNumber(
+    item.limiter_ceiling_db,
+    DEFAULT_PROFILE_PARAMS.limiter_ceiling_db,
+    { min: -6.0, max: -0.5 }
+  );
+  if (item.controls && typeof item.controls === 'object' && !Array.isArray(item.controls)) {
+    const cleanControls = {};
+    for (const [k, v] of Object.entries(item.controls)) {
+      const nv = Number(v);
+      if (Number.isFinite(nv) && Math.abs(nv) > 1e-6) {
+        cleanControls[k] = nv;
+      }
+    }
+    item.controls = cleanControls;
+  } else {
+    item.controls = {};
+  }
+  return item;
+}
 
 // ------------------------------------------------------------------ Helpers
 function toast(message, kind = 'info') {
@@ -409,6 +530,13 @@ function getActiveProfile() {
 
 function getEditingProfile() {
   return state.profiles.find((p) => p.id === state.editingProfileId) || getActiveProfile();
+}
+
+function getFormEditingProfile() {
+  if (editingProfileDraft && editingProfileDraft.id === state.editingProfileId) {
+    return editingProfileDraft;
+  }
+  return getEditingProfile();
 }
 
 function arrayBufferToBase64(buffer) {
@@ -997,6 +1125,7 @@ function updateModelHeaderBadge(hasCached = false) {
 // ------------------------------------------------------------------ Book Rendering & Chunk Mapping
 async function openParsedBook(bookObj, { saveToDb = false, epubBuffer = null, initialChapter = 0, initialChunk = 0 } = {}) {
   if (player?.playing) player.pause();
+  player?.cancelPrebuffer?.();
 
   state.book = bookObj;
   state.chapterIndex = Math.max(0, Math.min(initialChapter, bookObj.chapters.length - 1));
@@ -1040,6 +1169,7 @@ function renderToc() {
     coverImg.src = book.coverDataUrl;
     coverImg.hidden = false;
   } else {
+    coverImg.removeAttribute('src');
     coverImg.hidden = true;
   }
 
@@ -1119,6 +1249,7 @@ async function renderActiveChapter({ startChunkIndex = 0, preserveBlockIndex = n
       if (!blockToChunk.has(bIdx)) blockToChunk.set(bIdx, ck.index);
     }
   });
+  state.blockToChunk = blockToChunk;
 
   state.activeChunkIndex = resolveChunkIndexForBlock(state.chunks, startChunkIndex, preserveBlockIndex);
 
@@ -1145,10 +1276,6 @@ async function renderActiveChapter({ startChunkIndex = 0, preserveBlockIndex = n
     el.dataset.blockIndex = String(bIdx);
     el.textContent = block.text;
     el.title = t('reader.blockTitle');
-    el.addEventListener('click', async () => {
-      const targetChunk = blockToChunk.get(bIdx) ?? 0;
-      await player.play(targetChunk);
-    });
     container.appendChild(el);
   });
 
@@ -1286,6 +1413,7 @@ function renderProfileSelectors() {
     btn.textContent = p.name + (p.id === state.activeProfileId ? ' ✓' : '');
     btn.addEventListener('click', () => {
       state.editingProfileId = p.id;
+      editingProfileDraft = null;
       renderProfileSelectors();
       loadProfileIntoForm(p);
     });
@@ -1697,12 +1825,27 @@ async function renderLibraryModal() {
       if (wasOpenBook) {
         if (player?.playing) player.pause();
         player?.cancelPrebuffer?.();
+        player?.setContext?.({
+          book: null,
+          chapterIndex: 0,
+          chunks: [],
+          chunkIndex: 0,
+          profile: getActiveProfile(),
+        });
         state.book = null;
         state.chunks = [];
+        state.blockToChunk = new Map();
         state.chapterIndex = 0;
         state.activeChunkIndex = 0;
         await setSetting('lastBookId', null);
-        $('#book-header-title').textContent = 'EPUB Čtečka & ZONOS3 WebGPU';
+        $('#chapter-blocks').textContent = '';
+        $('#toc-chapter-list').textContent = '';
+        const tocCover = $('#toc-book-cover');
+        if (tocCover) {
+          tocCover.removeAttribute('src');
+          tocCover.hidden = true;
+        }
+        $('#book-header-title').textContent = t('app.headerTitle');
         $('#empty-reader-state').hidden = false;
         $('#reader-article').hidden = true;
         $('#player-bar').hidden = true;
@@ -1718,6 +1861,8 @@ async function renderLibraryModal() {
 
 // ------------------------------------------------------------------ Built-in Bilingual Manual Viewer
 const manualMarkdownCache = new Map();
+let manualOpenSeq = 0;
+let manualRenderSeq = 0;
 
 function getManualFilenameForLocale(locale = getUiLocale()) {
   return String(locale || '').toLowerCase().startsWith('en') ? './manual_en.md' : './manual_cz.md';
@@ -2079,18 +2224,8 @@ function appendManualInlineNodes(parentEl, tokens, containerEl) {
       const aEl = document.createElement('a');
       aEl.href = tok.href;
       if (tok.href.startsWith('#')) {
-        const targetAnchor = tok.href.slice(1);
-        aEl.addEventListener('click', (e) => {
-          e.preventDefault();
-          const headings = containerEl?.querySelectorAll('[data-manual-anchor]') || [];
-          for (const h of headings) {
-            if (h.dataset.manualAnchor === targetAnchor) {
-              h.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              break;
-            }
-          }
-        });
-      } else if (/^https?:\/\//i.test(tok.href)) {
+        aEl.dataset.manualLinkAnchor = tok.href.slice(1);
+      } else {
         aEl.target = '_blank';
         aEl.rel = 'noopener noreferrer';
       }
@@ -2188,6 +2323,8 @@ function renderManualMarkdown(containerEl, markdown) {
 }
 
 async function renderManualModal(langCode = getUiLocale()) {
+  const renderSeq = ++manualRenderSeq;
+  const openSeq = manualOpenSeq;
   const locale = String(langCode || '').toLowerCase().startsWith('en') ? 'en' : 'cs';
   const langSelect = $('#manual-lang-select');
   if (langSelect) langSelect.value = locale;
@@ -2207,6 +2344,7 @@ async function renderManualModal(langCode = getUiLocale()) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       manualMarkdownCache.set(filename, await res.text());
     } catch (err) {
+      if (renderSeq !== manualRenderSeq || openSeq !== manualOpenSeq) return;
       const errEl = document.createElement('p');
       errEl.textContent = `${t('manual.loadFailed')} (${err?.message || filename})`;
       container.textContent = '';
@@ -2215,6 +2353,7 @@ async function renderManualModal(langCode = getUiLocale()) {
     }
   }
 
+  if (renderSeq !== manualRenderSeq || openSeq !== manualOpenSeq) return;
   renderManualMarkdown(container, manualMarkdownCache.get(filename));
   container.scrollTop = 0;
 }
@@ -2473,12 +2612,16 @@ async function init() {
 
   zonos.onStateChange(async (st) => {
     try {
-      invalidateModelDiskCacheMemo();
-      const cache = await inspectModelDiskCache({ forceRefresh: true });
-      updateModelHeaderBadge(cache.hasCachedShards);
+      if (st.loading) {
+        updateModelHeaderBadge(true);
+        return;
+      }
       if (st.ready) {
         populateSpeakerSelect(getEditingProfile()?.speaker_id || '');
         await refreshModelModalStats();
+      } else {
+        const cache = await inspectModelDiskCache();
+        updateModelHeaderBadge(cache.hasCachedShards);
       }
     } catch (err) {
       console.warn(err);
@@ -2503,6 +2646,16 @@ async function init() {
       }
     }
   }
+
+  $('#chapter-blocks').addEventListener('click', async (e) => {
+    const el = e.target?.closest?.('.reader-block[data-block-index]');
+    if (!el || !state.book) return;
+    const bIdx = Number(el.dataset.blockIndex);
+    const targetChunk = state.blockToChunk?.has(bIdx)
+      ? state.blockToChunk.get(bIdx)
+      : resolveChunkIndexForBlock(state.chunks, 0, bIdx);
+    await player.play(targetChunk);
+  });
 
   // ---- Top Bar & Reader Controls ----
   $('#select-ui-lang').addEventListener('change', async (e) => {
@@ -2571,6 +2724,7 @@ async function init() {
   $('#select-profile-quick').addEventListener('change', async (e) => {
     const newId = e.target.value;
     lastShownWarningKey = '';
+    editingProfileDraft = null;
     state.activeProfileId = newId;
     state.editingProfileId = newId;
     await setSetting('activeProfileId', newId);
@@ -2589,8 +2743,13 @@ async function init() {
     player.setPlaybackRate(Number(e.target.value));
   });
 
+  let prebufferReadyTimer = null;
   $('#btn-prebuffer-ios').addEventListener('click', async () => {
     const btn = $('#btn-prebuffer-ios');
+    if (prebufferReadyTimer !== null) {
+      clearTimeout(prebufferReadyTimer);
+      prebufferReadyTimer = null;
+    }
     if (player.prebufferingChapter) {
       player.cancelPrebuffer();
       btn.textContent = t('player.prebufferBtn');
@@ -2604,8 +2763,11 @@ async function init() {
         } else if (completed) {
           btn.textContent = t('player.prebufferReady');
           toast(t('player.prebufferToastReady'), 'ok');
-          setTimeout(() => {
-            btn.textContent = t('player.prebufferBtn');
+          prebufferReadyTimer = setTimeout(() => {
+            prebufferReadyTimer = null;
+            if (!player.prebufferingChapter) {
+              btn.textContent = t('player.prebufferBtn');
+            }
           }, 4000);
         } else {
           btn.textContent = t('player.prebufferProgress', { done, total });
@@ -2619,6 +2781,29 @@ async function init() {
 
   let activeExportUrl = null;
   let activeExportCleanup = null;
+  let activeExportCleanupTimer = null;
+  let activeExportAbortCtrl = null;
+
+  async function releaseActiveExport() {
+    if (activeExportCleanupTimer !== null) {
+      clearTimeout(activeExportCleanupTimer);
+      activeExportCleanupTimer = null;
+    }
+    if (activeExportUrl) {
+      URL.revokeObjectURL(activeExportUrl);
+      activeExportUrl = null;
+    }
+    if (activeExportCleanup) {
+      const cleanupFn = activeExportCleanup;
+      activeExportCleanup = null;
+      await cleanupFn().catch(() => {});
+    }
+  }
+
+  window.addEventListener('pagehide', () => {
+    activeExportAbortCtrl?.abort();
+    releaseActiveExport();
+  });
 
   $('#btn-export-chapter-mp3').addEventListener('click', async () => {
     if (!state.book || !state.chunks.length || state.exporting) return;
@@ -2627,37 +2812,28 @@ async function init() {
     state.exporting = true;
     const snapBook = state.book;
     const snapChapterIndex = state.chapterIndex;
-    const snapChunks = state.chunks.slice();
-    const snapProfile = { ...getActiveProfile() };
+    const snapChunksRef = state.chunks;
+    const snapProfileSig = computeProfileSignature(getActiveProfile() || {});
     const snapChapterTitle = snapBook.chapters[snapChapterIndex]?.title || `Kapitola ${snapChapterIndex + 1}`;
+    const exportCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    activeExportAbortCtrl = exportCtrl;
     try {
-      if (activeExportUrl) {
-        URL.revokeObjectURL(activeExportUrl);
-        activeExportUrl = null;
-      }
-      if (activeExportCleanup) {
-        await activeExportCleanup().catch(() => {});
-        activeExportCleanup = null;
-      }
+      await releaseActiveExport();
 
       const { file, cleanup } = await exportChapterAsMp3({
-        totalChunks: snapChunks.length,
+        totalChunks: snapChunksRef.length,
         getChunkAudio: async (i) => {
-          const prevCtx = {
-            book: player.book,
-            chapterIndex: player.chapterIndex,
-            chunks: player.chunks,
-            chunkIndex: player.chunkIndex,
-            profile: player.profile,
-          };
+          const curSig = player.profile ? computeProfileSignature(player.profile) : '';
           if (
-            prevCtx.book?.id !== snapBook.id ||
-            prevCtx.chapterIndex !== snapChapterIndex ||
-            prevCtx.chunks !== snapChunks
+            exportCtrl?.signal?.aborted ||
+            player.book?.id !== snapBook.id ||
+            player.chapterIndex !== snapChapterIndex ||
+            player.chunks !== snapChunksRef ||
+            curSig !== snapProfileSig
           ) {
-            throw new Error('Export byl přerušen změnou kapitoly nebo knihy.');
+            throw new Error(t('player.exportMp3Interrupted'));
           }
-          return player.ensureChunkAudio(i);
+          return player.ensureChunkAudio(i, { signal: exportCtrl?.signal || null });
         },
         onProgress: ({ current, total }) => {
           btn.textContent = t('player.exportMp3Progress', { current, total });
@@ -2671,11 +2847,15 @@ async function init() {
       a.href = url;
       a.download = `${String(snapChapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
       a.click();
+      activeExportCleanupTimer = setTimeout(() => {
+        releaseActiveExport();
+      }, 60_000);
       await refreshChapterCacheBadge();
       toast(t('player.exportMp3Success'), 'ok');
     } catch (err) {
       toast(err?.message || t('player.exportMp3Failed'), 'error');
     } finally {
+      if (activeExportAbortCtrl === exportCtrl) activeExportAbortCtrl = null;
       state.exporting = false;
       btn.disabled = false;
       btn.textContent = t('player.exportMp3Btn');
@@ -2683,10 +2863,12 @@ async function init() {
   });
 
   // ---- Modals (light-dismiss <dialog>) ----
+  let samplePreviewAbortCtrl = null;
+
   const bindDialog = (dlg, openBtn, closeBtn, onOpen) => {
     openBtn?.addEventListener('click', async () => {
       if (onOpen) await onOpen();
-      dlg.showModal();
+      if (!dlg.open) dlg.showModal();
     });
     closeBtn?.addEventListener('click', () => dlg.close());
     dlg.addEventListener('click', (e) => {
@@ -2696,11 +2878,32 @@ async function init() {
 
   bindDialog($('#dialog-model'), $('#btn-open-model'), $('#btn-close-dialog-model'), refreshModelModalStats);
   bindDialog($('#dialog-profiles'), $('#btn-open-profiles'), $('#btn-close-dialog-profiles'), () => {
+    editingProfileDraft = null;
     renderProfileSelectors();
     loadProfileIntoForm(getEditingProfile());
     renderDictionaryList();
   });
   $('#dialog-profiles').addEventListener('close', () => {
+    editingProfileDraft = null;
+    samplePreviewAbortCtrl?.abort();
+    samplePreviewAbortCtrl = null;
+    const previewAudio = $('#sample-preview-audio');
+    if (previewAudio) {
+      try {
+        previewAudio.pause();
+      } catch {
+        /* ignore */
+      }
+      previewAudio.removeAttribute('src');
+      if (typeof previewAudio.load === 'function') {
+        try {
+          previewAudio.load();
+        } catch {
+          /* ignore */
+        }
+      }
+      previewAudio.hidden = true;
+    }
     if (samplePreviewBlobUrl) {
       URL.revokeObjectURL(samplePreviewBlobUrl);
       samplePreviewBlobUrl = null;
@@ -2710,6 +2913,24 @@ async function init() {
   bindDialog($('#dialog-manual'), $('#btn-open-manual'), $('#btn-close-dialog-manual'), () =>
     renderManualModal(getUiLocale())
   );
+  $('#manual-content').addEventListener('click', (e) => {
+    const link = e.target?.closest?.('a[data-manual-link-anchor]');
+    if (!link) return;
+    e.preventDefault();
+    const targetAnchor = link.dataset.manualLinkAnchor;
+    const headings = $('#manual-content')?.querySelectorAll('[data-manual-anchor]') || [];
+    for (const h of headings) {
+      if (h.dataset.manualAnchor === targetAnchor) {
+        h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        break;
+      }
+    }
+  });
+  $('#dialog-manual').addEventListener('close', () => {
+    manualOpenSeq += 1;
+    const container = $('#manual-content');
+    if (container) container.textContent = '';
+  });
   $('#manual-lang-select').addEventListener('change', (e) => {
     renderManualModal(e.target.value);
   });
@@ -2863,6 +3084,11 @@ async function init() {
       if (state.profiles.some((p) => p.id === mergedProf.id)) {
         await saveUserProfile(mergedProf);
         state.profiles = await loadProfilesWithPresets();
+        if (editingProfileDraft?.id === mergedProf.id) {
+          editingProfileDraft = null;
+        }
+      } else {
+        editingProfileDraft = mergedProf;
       }
       if (state.editingProfileId === mergedProf.id) {
         loadProfileIntoForm(mergedProf);
@@ -2889,15 +3115,21 @@ async function init() {
       }
     } finally {
       state.precomputing = false;
-      applyCloningCapabilitiesToUi(state.cloningCaps, getEditingProfile());
+      applyCloningCapabilitiesToUi(state.cloningCaps, getFormEditingProfile());
     }
   }
 
   $('#pf-ref-upload').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const prof = getEditingProfile();
-    if (!prof) return;
+    if (file.size > MAX_REF_AUDIO_BYTES) {
+      toast(t('profiles.refFileTooLarge', { maxMB: Math.round(MAX_REF_AUDIO_BYTES / (1024 * 1024)) }), 'error');
+      e.target.value = '';
+      return;
+    }
+    const baseProf = getFormEditingProfile();
+    if (!baseProf) return;
+    const prof = { ...baseProf };
     const b64 = arrayBufferToBase64(await file.arrayBuffer());
     prof.reference_audio_base64 = b64;
     prof.reference_audio_filename = file.name;
@@ -2906,6 +3138,7 @@ async function init() {
     delete prof.speaker_reference_codes;
     delete prof.speaker_reference_frames;
     prof.speaker_mode = 'clone';
+    editingProfileDraft = prof;
     lastShownWarningKey = '';
     $('#pf-speaker-mode').value = 'clone';
     if (
@@ -2925,20 +3158,24 @@ async function init() {
   });
 
   $('#btn-precompute-embedding').addEventListener('click', async () => {
-    await runVoicePrecompute(getEditingProfile(), 'embedding', { auto: false });
+    await runVoicePrecompute(getFormEditingProfile(), 'embedding', { auto: false });
   });
 
   $('#btn-precompute-reference').addEventListener('click', async () => {
-    await runVoicePrecompute(getEditingProfile(), 'reference', { auto: false });
+    await runVoicePrecompute(getFormEditingProfile(), 'reference', { auto: false });
   });
 
   $('#btn-clear-precomputed').addEventListener('click', async () => {
-    const prof = getEditingProfile();
-    if (!prof) return;
+    const baseProf = getFormEditingProfile();
+    if (!baseProf) return;
+    const prof = { ...baseProf };
     delete prof.speaker_embedding_base64;
     delete prof.speaker_embedding_name;
     delete prof.speaker_reference_codes;
     delete prof.speaker_reference_frames;
+    if (editingProfileDraft && editingProfileDraft.id === prof.id) {
+      editingProfileDraft = prof;
+    }
     if (state.profiles.some((p) => p.id === prof.id)) {
       await saveUserProfile(prof);
       state.profiles = await loadProfilesWithPresets();
@@ -2965,45 +3202,22 @@ async function init() {
   }
 
   $('#btn-save-profile').addEventListener('click', async () => {
-    const base = getEditingProfile();
+    const base = getFormEditingProfile();
     const updated = collectProfileFromForm(base);
     await saveUserProfile(updated);
+    editingProfileDraft = null;
     lastShownWarningKey = '';
     state.profiles = await loadProfilesWithPresets();
     state.activeProfileId = updated.id;
     state.editingProfileId = updated.id;
     await setSetting('activeProfileId', updated.id);
     await applyActiveProfileChange();
+    const profilesDialog = $('#dialog-profiles');
+    if (profilesDialog?.open) {
+      profilesDialog.close();
+    }
     toast(t('profiles.savedToast', { name: updated.name }), 'ok');
   });
-
-  const DEFAULT_PROFILE_PARAMS = {
-    conditioning_mode: 'auto',
-    use_textnorm: true,
-    use_custom_dict: true,
-    speaking_rate: null,
-    loudness: null,
-    fmax: null,
-    temperature: 0.75,
-    top_p: 0.69,
-    topk: 80,
-    min_p: 0.0,
-    repetition_penalty: 2.4,
-    repetition_window: 96,
-    speaker_cfg_scale: 1.0,
-    seed: null,
-    laci: false,
-    min_chunk_words: 48,
-    max_chunk_chars: 680,
-    sentence_pause_ms: 250,
-    paragraph_pause_ms: 650,
-    chapter_pause_ms: 1400,
-    normalize_chunk_loudness: true,
-    target_lufs: -18.0,
-    voice_cleanup_enabled: false,
-    highpass_hz: 85,
-    limiter_ceiling_db: -1.5,
-  };
 
   function createDefaultProfile() {
     const firstSpeaker = (zonos.speakers.length ? zonos.speakers : BUILTIN_FALLBACK_SPEAKERS)[0];
@@ -3022,12 +3236,13 @@ async function init() {
   }
 
   $('#btn-reset-profile-defaults').addEventListener('click', () => {
-    const current = collectProfileFromForm(getEditingProfile());
+    const current = collectProfileFromForm(getFormEditingProfile());
     const resetDraft = {
       ...current,
       ...DEFAULT_PROFILE_PARAMS,
       controls: {},
     };
+    editingProfileDraft = resetDraft;
     loadProfileIntoForm(resetDraft);
     toast(t('profiles.resetDefaultsToast'), 'info');
   });
@@ -3035,6 +3250,7 @@ async function init() {
   $('#btn-create-profile').addEventListener('click', async () => {
     const fresh = createDefaultProfile();
     await saveUserProfile(fresh);
+    editingProfileDraft = null;
     lastShownWarningKey = '';
     state.profiles = await loadProfilesWithPresets();
     state.editingProfileId = fresh.id;
@@ -3045,10 +3261,11 @@ async function init() {
   });
 
   $('#btn-new-profile').addEventListener('click', async () => {
-    const base = collectProfileFromForm(getEditingProfile());
+    const base = collectProfileFromForm(getFormEditingProfile());
     base.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
     base.name = `${base.name}${t('profiles.newSuffix')}`;
     await saveUserProfile(base);
+    editingProfileDraft = null;
     state.profiles = await loadProfilesWithPresets();
     state.editingProfileId = base.id;
     state.activeProfileId = base.id;
@@ -3064,6 +3281,7 @@ async function init() {
     }
     const target = getEditingProfile();
     await deleteUserProfile(target.id);
+    editingProfileDraft = null;
     state.profiles = await loadProfilesWithPresets();
     state.activeProfileId = state.profiles[0].id;
     state.editingProfileId = state.activeProfileId;
@@ -3107,7 +3325,7 @@ async function init() {
         if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
           throw new Error('Neplatný objekt profilu');
         }
-        const item = { ...rawItem };
+        const item = sanitizeImportedProfile(rawItem);
         delete item._deleted;
         delete item._source;
         if (item.speaker_embedding_base64) {
@@ -3159,7 +3377,7 @@ async function init() {
   });
 
   $('#btn-export-profile').addEventListener('click', () => {
-    const prof = collectProfileFromForm(getEditingProfile());
+    const prof = collectProfileFromForm(getFormEditingProfile());
     const hasPrecomputed = Boolean(
       prof.speaker_embedding_base64 ||
         (Array.isArray(prof.speaker_reference_codes) && prof.speaker_reference_codes.length)
@@ -3183,10 +3401,12 @@ async function init() {
 
   $('#btn-reset-presets').addEventListener('click', async () => {
     await resetPresetsToDefaults();
+    editingProfileDraft = null;
     state.profiles = await loadProfilesWithPresets();
     state.dictionary = await loadDictionaryWithPresets();
     state.activeProfileId = state.profiles[0]?.id || null;
     state.editingProfileId = state.activeProfileId;
+    await setSetting('activeProfileId', state.activeProfileId);
     await applyActiveProfileChange(getEditingProfile());
     renderDictionaryList();
     toast(t('profiles.resetPresetsToast'), 'ok');
@@ -3195,7 +3415,7 @@ async function init() {
   $('#btn-test-profile').addEventListener('click', async () => {
     const btn = $('#btn-test-profile');
     const previewAudio = $('#sample-preview-audio');
-    const draft = collectProfileFromForm(getEditingProfile());
+    const draft = collectProfileFromForm(getFormEditingProfile());
     const normalized = normalizeTextForTts(draft.test_text, {
       language: draft.language,
       useTextNorm: draft.use_textnorm !== false,
@@ -3212,10 +3432,20 @@ async function init() {
       /* ignore */
     }
 
+    samplePreviewAbortCtrl?.abort();
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    samplePreviewAbortCtrl = ctrl;
+
     btn.disabled = true;
     btn.textContent = t('profiles.testGenerating');
     try {
-      const { wavBuffer, warnings } = await zonos.synthesizeWav(normalized, draft, { bookLanguage: draft.language });
+      const { wavBuffer, warnings } = await zonos.synthesizeWav(normalized, draft, {
+        bookLanguage: draft.language,
+        signal: ctrl?.signal || null,
+      });
+      if (ctrl?.signal?.aborted || !$('#dialog-profiles')?.open) {
+        return;
+      }
       if (warnings?.length) {
         toast(warnings[0], 'info');
       }
@@ -3227,6 +3457,9 @@ async function init() {
         limiterCeilingDb: Number(draft.limiter_ceiling_db ?? -1.5),
         pauseAfterMs: 150,
       });
+      if (ctrl?.signal?.aborted || !$('#dialog-profiles')?.open) {
+        return;
+      }
       if (samplePreviewBlobUrl) {
         URL.revokeObjectURL(samplePreviewBlobUrl);
       }
@@ -3235,8 +3468,11 @@ async function init() {
       previewAudio.hidden = false;
       await previewAudio.play();
     } catch (err) {
-      toast(err?.message || t('profiles.testFailed'), 'error');
+      if (err?.name !== 'AbortError') {
+        toast(err?.message || t('profiles.testFailed'), 'error');
+      }
     } finally {
+      if (samplePreviewAbortCtrl === ctrl) samplePreviewAbortCtrl = null;
       btn.disabled = false;
       btn.textContent = t('profiles.testBtn');
     }

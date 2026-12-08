@@ -44,13 +44,21 @@ export function decodeWavPcm(arrayBuffer) {
     } else if (chunkId === 0x64617461) {
       // 'data'
       dataStart = offset + 8;
-      dataLen = Math.min(chunkSize, arrayBuffer.byteLength - dataStart);
+      dataLen = Math.max(0, Math.min(chunkSize, arrayBuffer.byteLength - dataStart));
       break;
     }
     offset += 8 + chunkSize + (chunkSize & 1);
   }
 
-  if (numChannels <= 0 || bitsPerSample <= 0 || sampleRate <= 0 || dataLen <= 0) {
+  const supportedBps =
+    bitsPerSample === 8 || bitsPerSample === 16 || bitsPerSample === 24 || bitsPerSample === 32;
+  if (
+    numChannels <= 0 ||
+    !supportedBps ||
+    sampleRate <= 0 ||
+    dataStart > arrayBuffer.byteLength ||
+    dataLen <= 0
+  ) {
     return { samples: new Float32Array(0), sampleRate: sampleRate > 0 ? sampleRate : DEFAULT_SAMPLE_RATE };
   }
 
@@ -128,7 +136,7 @@ function applyBiquad(input, b0, b1, b2, a1, a2) {
   return out;
 }
 
-function kWeightFilter(samples, sampleRate) {
+function computeKWeightParams(sampleRate) {
   // Bilinear transform of ITU-R BS.1770-4 analog prototypes for arbitrary sampleRate
   // Stage 1: high-shelf (+4 dB above ~1.68 kHz)
   const f0_1 = 1681.974450955533;
@@ -155,29 +163,84 @@ function kWeightFilter(samples, sampleRate) {
   const a1_2 = (2 * (K2 * K2 - 1)) / a0_2;
   const a2_2 = (1 - K2 / Q_2 + K2 * K2) / a0_2;
 
-  const s1 = applyBiquad(samples, b0_1, b1_1, b2_1, a1_1, a2_1);
-  return applyBiquad(s1, b0_2, b1_2, b2_2, a1_2, a2_2);
+  return { b0_1, b1_1, b2_1, a1_1, a2_1, b0_2, b1_2, b2_2, a1_2, a2_2 };
 }
 
 export function measureSpeechLufs(samples, sampleRate = DEFAULT_SAMPLE_RATE) {
-  if (!samples || samples.length < Math.floor(sampleRate * 0.05)) return -70.0;
-  const kw = kWeightFilter(samples, sampleRate);
+  const n = samples?.length || 0;
+  if (!samples || n < Math.floor(sampleRate * 0.05)) return -70.0;
+  const { b0_1, b1_1, b2_1, a1_1, a2_1, b0_2, b1_2, b2_2, a1_2, a2_2 } =
+    computeKWeightParams(sampleRate);
   const blockLen = Math.max(1, Math.round(sampleRate * 0.4));
   const stepLen = Math.max(1, Math.round(sampleRate * 0.1));
 
-  if (kw.length < blockLen) {
+  let x1_1 = 0,
+    x2_1 = 0,
+    y1_1 = 0,
+    y2_1 = 0;
+  let x1_2 = 0,
+    x2_2 = 0,
+    y1_2 = 0,
+    y2_2 = 0;
+
+  if (n < blockLen) {
     let sumSq = 0;
-    for (let i = 0; i < kw.length; i++) sumSq += kw[i] * kw[i];
-    const ms = sumSq / kw.length;
+    for (let i = 0; i < n; i++) {
+      const x0 = samples[i];
+      const s1 = b0_1 * x0 + b1_1 * x1_1 + b2_1 * x2_1 - a1_1 * y1_1 - a2_1 * y2_1;
+      x2_1 = x1_1;
+      x1_1 = x0;
+      y2_1 = y1_1;
+      y1_1 = s1;
+
+      const kw = b0_2 * s1 + b1_2 * x1_2 + b2_2 * x2_2 - a1_2 * y1_2 - a2_2 * y2_2;
+      x2_2 = x1_2;
+      x1_2 = s1;
+      y2_2 = y1_2;
+      y1_2 = kw;
+
+      sumSq += kw * kw;
+    }
+    const ms = sumSq / n;
     return ms > 1e-12 ? -0.691 + 10 * Math.log10(ms) : -70.0;
   }
 
   const energies = [];
-  for (let start = 0; start + blockLen <= kw.length; start += stepLen) {
-    let sumSq = 0;
-    const end = start + blockLen;
-    for (let i = start; i < end; i++) sumSq += kw[i] * kw[i];
-    energies.push(sumSq / blockLen);
+  const ring = new Float32Array(blockLen);
+  let ringPos = 0;
+  let nextEmitAt = blockLen - 1;
+
+  for (let i = 0; i < n; i++) {
+    const x0 = samples[i];
+    const s1 = b0_1 * x0 + b1_1 * x1_1 + b2_1 * x2_1 - a1_1 * y1_1 - a2_1 * y2_1;
+    x2_1 = x1_1;
+    x1_1 = x0;
+    y2_1 = y1_1;
+    y1_1 = s1;
+
+    const kw = b0_2 * s1 + b1_2 * x1_2 + b2_2 * x2_2 - a1_2 * y1_2 - a2_2 * y2_2;
+    x2_2 = x1_2;
+    x1_2 = s1;
+    y2_2 = y1_2;
+    y1_2 = kw;
+
+    ring[ringPos] = kw;
+    ringPos += 1;
+    if (ringPos === blockLen) ringPos = 0;
+
+    if (i === nextEmitAt) {
+      let sumSq = 0;
+      for (let k = ringPos; k < blockLen; k++) {
+        const v = ring[k];
+        sumSq += v * v;
+      }
+      for (let k = 0; k < ringPos; k++) {
+        const v = ring[k];
+        sumSq += v * v;
+      }
+      energies.push(sumSq / blockLen);
+      nextEmitAt += stepLen;
+    }
   }
 
   // Absolute gate at -70 LUFS
@@ -502,16 +565,15 @@ function normalizeAndPadSamples(
 ) {
   const { samples, sampleRate } = decodeWavPcm(rawWavBuffer);
   const rawLen = samples.length;
-  const dcFree = new Float32Array(rawLen);
 
-  // 1. Remove DC offset
+  // 1. Remove DC offset in-place on freshly decoded buffer
   let mean = 0;
   for (let i = 0; i < rawLen; i++) mean += samples[i];
   mean = rawLen ? mean / rawLen : 0;
-  for (let i = 0; i < rawLen; i++) dcFree[i] = samples[i] - mean;
+  for (let i = 0; i < rawLen; i++) samples[i] -= mean;
 
   // 1b. Trim excess leading/trailing silence and cap long internal silent pauses
-  let out = trimAndCapSilences(dcFree, sampleRate);
+  let out = trimAndCapSilences(samples, sampleRate);
   let len = out.length;
 
   // 1c. Optional anti-rumble 2nd-order Butterworth high-pass filter (before LUFS measurement)
@@ -521,10 +583,11 @@ function normalizeAndPadSamples(
   }
 
   // 2. Normalize speech LUFS (+ legacy soft-knee tanh limiter when dynamic cleanup is disabled)
+  const safeTargetLufs = Number.isFinite(Number(targetLufs)) ? Number(targetLufs) : -18.0;
   if (normalizeLoudness && len > 0) {
     const measured = measureSpeechLufs(out, sampleRate);
     if (measured > -65.0) {
-      const gainDb = Math.max(-20.0, Math.min(20.0, targetLufs - measured));
+      const gainDb = Math.max(-20.0, Math.min(20.0, safeTargetLufs - measured));
       const gain = Math.pow(10, gainDb / 20.0);
       if (voiceCleanupEnabled) {
         for (let i = 0; i < len; i++) {
@@ -562,7 +625,9 @@ function normalizeAndPadSamples(
   }
 
   // 4. Append exact pause silence so consecutive chunks play naturally even on iOS locked screen
-  const pauseSamples = Math.max(0, Math.round((sampleRate * pauseAfterMs) / 1000));
+  const rawPauseMs = Number(pauseAfterMs);
+  const safePauseMs = Number.isFinite(rawPauseMs) ? Math.max(0, Math.min(30_000, rawPauseMs)) : 0;
+  const pauseSamples = Math.max(0, Math.round((sampleRate * safePauseMs) / 1000));
   const padded = new Float32Array(len + pauseSamples);
   padded.set(out, 0);
 

@@ -135,7 +135,6 @@ body {
   padding: calc(0.55rem + env(safe-area-inset-top, 0px)) 1rem 0.55rem;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  backdrop-filter: blur(10px);
 }
 
 .topbar-left,
@@ -523,8 +522,7 @@ body {
   width: min(860px, 95vw);
 }
 .app-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(3px);
+  background: rgba(15, 23, 42, 0.62);
 }
 .dialog-inner {
   padding: 1.25rem 1.4rem;
