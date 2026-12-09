@@ -54,7 +54,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.10';
+const APP_VERSION = '1.11';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -384,7 +384,24 @@ let player = null;
 let lastShownWarningKey = '';
 let samplePreviewBlobUrl = null;
 let editingProfileDraft = null;
+let activeExportAbortCtrl = null;
+let precomputeSeq = 0;
+let precomputeAbortCtrl = null;
+let chapterNavSeq = 0;
+let pendingChapterNavAutoPlay = false;
 const MAX_REF_AUDIO_BYTES = 25 * 1024 * 1024;
+const MAX_PROFILE_JSON_BYTES = 40 * 1024 * 1024;
+
+function abortActiveChapterExport() {
+  activeExportAbortCtrl?.abort();
+}
+
+function cancelPendingPrecompute() {
+  precomputeSeq += 1;
+  precomputeAbortCtrl?.abort();
+  precomputeAbortCtrl = null;
+  state.precomputing = false;
+}
 
 const DEFAULT_PROFILE_PARAMS = {
   conditioning_mode: 'auto',
@@ -424,6 +441,34 @@ function clampProfileNumber(rawVal, fallback, { min = null, max = null, integer 
   return num;
 }
 
+function sanitizeOptionalProfileNumber(rawVal, { min = null, max = null, integer = false } = {}) {
+  if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') return null;
+  let num = Number(rawVal);
+  if (!Number.isFinite(num)) return null;
+  if (integer) num = Math.round(num);
+  if (min !== null) num = Math.max(min, num);
+  if (max !== null) num = Math.min(max, num);
+  return num;
+}
+
+function sanitizeReferenceCodes(rawCodes) {
+  if (!Array.isArray(rawCodes) || !rawCodes.length || rawCodes.length > 900) return null;
+  const firstRow = rawCodes[0];
+  if (!Array.isArray(firstRow) || firstRow.length !== 10) return null;
+  const cols = firstRow.length;
+  const clean = [];
+  for (const row of rawCodes) {
+    if (!Array.isArray(row) || row.length !== cols) return null;
+    const cleanRow = [];
+    for (const val of row) {
+      if (typeof val !== 'number' || !Number.isInteger(val) || val < 0 || val > 4095) return null;
+      cleanRow.push(val);
+    }
+    clean.push(cleanRow);
+  }
+  return clean;
+}
+
 function sanitizeImportedProfile(rawItem) {
   const item = { ...rawItem };
   const laci = Boolean(item.laci);
@@ -437,6 +482,29 @@ function sanitizeImportedProfile(rawItem) {
   item.use_custom_dict = item.use_custom_dict !== false;
   item.normalize_chunk_loudness = item.normalize_chunk_loudness !== false;
   item.voice_cleanup_enabled = Boolean(item.voice_cleanup_enabled);
+  item.seed = sanitizeOptionalProfileNumber(item.seed, { min: 0, max: 4294967295, integer: true });
+  item.speaking_rate = sanitizeOptionalProfileNumber(item.speaking_rate, { min: 4.0, max: 45.0 });
+  item.loudness = sanitizeOptionalProfileNumber(item.loudness, { min: -60.0, max: 0.0 });
+  item.fmax = sanitizeOptionalProfileNumber(item.fmax, { min: 4000.0, max: 22050.0 });
+  if ('reference_audio_base64' in item) {
+    const maxRefB64Len = Math.ceil((MAX_REF_AUDIO_BYTES * 4) / 3) + 128;
+    if (
+      typeof item.reference_audio_base64 !== 'string' ||
+      item.reference_audio_base64.length > maxRefB64Len
+    ) {
+      delete item.reference_audio_base64;
+    }
+  }
+  if ('speaker_reference_codes' in item) {
+    const cleanCodes = sanitizeReferenceCodes(item.speaker_reference_codes);
+    if (cleanCodes) {
+      item.speaker_reference_codes = cleanCodes;
+      item.speaker_reference_frames = cleanCodes.length;
+    } else {
+      delete item.speaker_reference_codes;
+      delete item.speaker_reference_frames;
+    }
+  }
   item.temperature = clampProfileNumber(item.temperature, DEFAULT_PROFILE_PARAMS.temperature, { min: 0, max: 2 });
   item.top_p = clampProfileNumber(item.top_p, DEFAULT_PROFILE_PARAMS.top_p, { min: 0, max: 1 });
   item.topk = clampProfileNumber(item.topk, DEFAULT_PROFILE_PARAMS.topk, { min: 0, max: 500, integer: true });
@@ -712,7 +780,8 @@ async function registerServiceWorker() {
         }
         if (appUpdateReloading) return;
         pendingAppUpdateReload = true;
-        if (!tryApplyPendingAppUpdate()) {
+        if (!tryApplyPendingAppUpdate() && !notifiedUpdateVersion) {
+          notifiedUpdateVersion = pendingRemoteAppVersion || 'sw';
           toast(t('sw.newVersion'), 'info');
         }
       });
@@ -1039,13 +1108,16 @@ function applyCloningCapabilitiesToUi(caps, prof = null) {
   }
 }
 
-async function refreshModelModalStats() {
+async function refreshModelModalStats({ forceRefresh = false } = {}) {
   const probeBox = $('#webgpu-probe-box');
   const cacheBox = $('#cache-status-box');
 
-  const [gpu, cache] = await Promise.all([zonos.probeWebGpuSupport(), inspectModelDiskCache()]);
+  const [gpu, cache] = await Promise.all([
+    zonos.probeWebGpuSupport(),
+    inspectModelDiskCache({ forceRefresh }),
+  ]);
   const caps = evaluateCloningCapabilities(cache, zonos.mode, gpu);
-  applyCloningCapabilitiesToUi(caps, getEditingProfile());
+  applyCloningCapabilitiesToUi(caps, getFormEditingProfile());
 
   if (gpu.supported) {
     const bufMB = gpu.maxBufferMB || gpu.maxStorageBufferMB;
@@ -1124,6 +1196,9 @@ function updateModelHeaderBadge(hasCached = false) {
 
 // ------------------------------------------------------------------ Book Rendering & Chunk Mapping
 async function openParsedBook(bookObj, { saveToDb = false, epubBuffer = null, initialChapter = 0, initialChunk = 0 } = {}) {
+  abortActiveChapterExport();
+  chapterNavSeq += 1;
+  pendingChapterNavAutoPlay = false;
   if (player?.playing) player.pause();
   player?.cancelPrebuffer?.();
 
@@ -1185,11 +1260,7 @@ function renderToc() {
     btn.querySelector('.toc-words').textContent = t('toc.wordCount', { count: ch.wordCount });
     btn.addEventListener('click', async () => {
       $('#toc-drawer').classList.remove('open');
-      const wasPlaying = player.playing;
-      if (wasPlaying) player.pause();
-      state.chapterIndex = idx;
-      await renderActiveChapter({ startChunkIndex: 0 });
-      if (wasPlaying) await player.play(0);
+      await navigateToChapter(idx);
     });
     li.appendChild(btn);
     list.appendChild(li);
@@ -1234,7 +1305,11 @@ function resolveChunkIndexForBlock(chunks, startChunkIndex = 0, preserveBlockInd
   return Math.max(0, Math.min(resolved, chunks.length - 1));
 }
 
-async function renderActiveChapter({ startChunkIndex = 0, preserveBlockIndex = null } = {}) {
+async function renderActiveChapter({
+  startChunkIndex = 0,
+  preserveBlockIndex = null,
+  startAtLastChunk = false,
+} = {}) {
   const book = state.book;
   if (!book) return;
   const chapter = book.chapters[state.chapterIndex];
@@ -1251,7 +1326,9 @@ async function renderActiveChapter({ startChunkIndex = 0, preserveBlockIndex = n
   });
   state.blockToChunk = blockToChunk;
 
-  state.activeChunkIndex = resolveChunkIndexForBlock(state.chunks, startChunkIndex, preserveBlockIndex);
+  state.activeChunkIndex = startAtLastChunk
+    ? Math.max(0, state.chunks.length - 1)
+    : resolveChunkIndexForBlock(state.chunks, startChunkIndex, preserveBlockIndex);
 
   $('#chapter-kicker').textContent = t('reader.kicker', {
     current: state.chapterIndex + 1,
@@ -1301,6 +1378,33 @@ async function renderActiveChapter({ startChunkIndex = 0, preserveBlockIndex = n
 
   if (!isDemoBookId(book.id)) {
     updateBookProgress(book.id, state.chapterIndex, state.activeChunkIndex).catch(() => {});
+  }
+}
+
+async function navigateToChapter(
+  targetChapterIndex,
+  { autoPlay = null, startAtLastChunk = false } = {}
+) {
+  if (!state.book || !state.book.chapters?.length) return;
+  const clamped = Math.max(0, Math.min(targetChapterIndex, state.book.chapters.length - 1));
+  abortActiveChapterExport();
+  const shouldPlay =
+    autoPlay !== null ? Boolean(autoPlay) : Boolean(player?.playing || pendingChapterNavAutoPlay);
+  const seq = ++chapterNavSeq;
+  pendingChapterNavAutoPlay = shouldPlay;
+  if (autoPlay === null && player?.playing) {
+    player.pause();
+  }
+  state.chapterIndex = clamped;
+  await renderActiveChapter({ startChunkIndex: 0, startAtLastChunk });
+  if (seq !== chapterNavSeq || !state.book) return;
+  pendingChapterNavAutoPlay = false;
+  if (shouldPlay) {
+    if (state.chunks.length > 0) {
+      await player.play(state.activeChunkIndex);
+    } else if (player?.playing) {
+      player.pause();
+    }
   }
 }
 
@@ -1412,6 +1516,7 @@ function renderProfileSelectors() {
     btn.className = `profile-chip ${p.id === state.editingProfileId ? 'active' : ''}`;
     btn.textContent = p.name + (p.id === state.activeProfileId ? ' ✓' : '');
     btn.addEventListener('click', () => {
+      cancelPendingPrecompute();
       state.editingProfileId = p.id;
       editingProfileDraft = null;
       renderProfileSelectors();
@@ -1541,10 +1646,52 @@ function syncVoiceCleanupUI() {
   if (ceilInput) ceilInput.disabled = !cleanupOn;
 }
 
-function loadProfileIntoForm(prof) {
+function updateProfileRefStatusUi(prof) {
   if (!prof) return;
   const caps = state.cloningCaps;
   applyCloningCapabilitiesToUi(caps, prof);
+  const hasPrecomputedEmb = Boolean(prof.speaker_embedding_base64);
+  const hasPrecomputedRef =
+    Array.isArray(prof.speaker_reference_codes) && prof.speaker_reference_codes.length > 0;
+  const canClone = Boolean(
+    caps.allowEmbedding || caps.allowReference || hasPrecomputedEmb || hasPrecomputedRef
+  );
+
+  const refStatus = $('#pf-ref-status');
+  if (!refStatus) return;
+  const preParts = [];
+  if (hasPrecomputedEmb) {
+    preParts.push(t('profiles.preStatusEmb'));
+  }
+  if (hasPrecomputedRef) {
+    preParts.push(
+      t('profiles.preStatusRef', { frames: prof.speaker_reference_codes.length })
+    );
+  }
+  if (preParts.length) {
+    const srcLabel = prof.reference_audio_filename
+      ? t('profiles.preStatusSampleSuffix', { filename: prof.reference_audio_filename })
+      : '';
+    refStatus.textContent = `${preParts.join(' + ')}${srcLabel}`;
+  } else if (!canClone) {
+    const reason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 256);
+    refStatus.textContent = t('profiles.refStatusForbidden', { reason });
+  } else if (prof.reference_audio_base64) {
+    refStatus.textContent = t('profiles.refStatusUploadedHint', {
+      filename: prof.reference_audio_filename || 'reference.wav',
+    });
+  } else if (prof.speaker_mode === 'clone') {
+    refStatus.textContent = t('profiles.refStatusMissingSample', {
+      filename: prof.reference_audio_filename || 'WAV',
+    });
+  } else {
+    refStatus.textContent = t('profiles.refStatusOptional');
+  }
+}
+
+function loadProfileIntoForm(prof) {
+  if (!prof) return;
+  const caps = state.cloningCaps;
   const hasPrecomputedEmb = Boolean(prof.speaker_embedding_base64);
   const hasPrecomputedRef =
     Array.isArray(prof.speaker_reference_codes) && prof.speaker_reference_codes.length > 0;
@@ -1585,36 +1732,7 @@ function loadProfileIntoForm(prof) {
   $('#pf-use-custom-dict').checked = prof.use_custom_dict !== false;
   $('#pf-test-text').value = prof.test_text || t('profiles.defaultTestText');
 
-  const refStatus = $('#pf-ref-status');
-  const preParts = [];
-  if (hasPrecomputedEmb) {
-    preParts.push(t('profiles.preStatusEmb'));
-  }
-  if (hasPrecomputedRef) {
-    preParts.push(
-      t('profiles.preStatusRef', { frames: prof.speaker_reference_codes.length })
-    );
-  }
-  if (preParts.length) {
-    const srcLabel = prof.reference_audio_filename
-      ? t('profiles.preStatusSampleSuffix', { filename: prof.reference_audio_filename })
-      : '';
-    refStatus.textContent = `${preParts.join(' + ')}${srcLabel}`;
-  } else if (!canClone) {
-    const reason = formatLimitReason(caps.gpuAllowsEmbedding, caps.diskAllowsEmbedding, caps, 256);
-    refStatus.textContent = t('profiles.refStatusForbidden', { reason });
-  } else if (prof.reference_audio_base64) {
-    refStatus.textContent = t('profiles.refStatusUploadedHint', {
-      filename: prof.reference_audio_filename || 'reference.wav',
-    });
-  } else if (prof.speaker_mode === 'clone') {
-    refStatus.textContent = t('profiles.refStatusMissingSample', {
-      filename: prof.reference_audio_filename || 'WAV',
-    });
-  } else {
-    refStatus.textContent = t('profiles.refStatusOptional');
-  }
-
+  updateProfileRefStatusUi(prof);
   renderControlSliders(prof.controls || {});
   syncLaciGuardUI();
   syncVoiceCleanupUI();
@@ -1821,8 +1939,10 @@ async function renderLibraryModal() {
 
     card.querySelector('.btn-del').addEventListener('click', async () => {
       const wasOpenBook = state.book?.id === b.id;
-      await deleteBookRecord(b.id);
       if (wasOpenBook) {
+        abortActiveChapterExport();
+        chapterNavSeq += 1;
+        pendingChapterNavAutoPlay = false;
         if (player?.playing) player.pause();
         player?.cancelPrebuffer?.();
         player?.setContext?.({
@@ -1832,6 +1952,9 @@ async function renderLibraryModal() {
           chunkIndex: 0,
           profile: getActiveProfile(),
         });
+      }
+      await deleteBookRecord(b.id);
+      if (wasOpenBook) {
         state.book = null;
         state.chunks = [];
         state.blockToChunk = new Map();
@@ -2403,6 +2526,10 @@ async function applyUiLanguage(langCode, { persist = true, refreshStats = true }
 
   if (!state.book) {
     $('#book-header-title').textContent = t('app.headerTitle');
+  } else if (isDemoBookId(state.book.id) && getDemoBook(locale).id !== state.book.id) {
+    const nextDemo = getDemoBook(locale);
+    const nextCh = Math.max(0, Math.min(state.chapterIndex, nextDemo.chapters.length - 1));
+    await openParsedBook(nextDemo, { saveToDb: false, initialChapter: nextCh, initialChunk: 0 });
   } else {
     renderToc();
     const chapter = state.book.chapters[state.chapterIndex];
@@ -2433,7 +2560,7 @@ async function applyUiLanguage(langCode, { persist = true, refreshStats = true }
   }
 
   if (state.profiles.length) {
-    loadProfileIntoForm(getEditingProfile());
+    loadProfileIntoForm(getFormEditingProfile());
   }
   renderDictionaryList();
 
@@ -2537,11 +2664,13 @@ async function init() {
           await refreshChapterCacheBadge();
           break;
         case 'chapter-ended':
-          state.chapterIndex = ev.nextChapterIndex;
-          await renderActiveChapter({ startChunkIndex: 0 });
-          if (ev.autoPlay !== false) {
-            await player.play(0);
-          }
+          await navigateToChapter(ev.nextChapterIndex, { autoPlay: ev.autoPlay !== false });
+          break;
+        case 'chapter-prev':
+          await navigateToChapter(ev.prevChapterIndex, {
+            autoPlay: ev.autoPlay !== false,
+            startAtLastChunk: true,
+          });
           break;
         case 'book-ended':
           toast(t('player.bookEnded'), 'ok');
@@ -2617,9 +2746,16 @@ async function init() {
         return;
       }
       if (st.ready) {
-        populateSpeakerSelect(getEditingProfile()?.speaker_id || '');
+        const selectedSpeaker = $('#pf-speaker-id')?.value || getFormEditingProfile()?.speaker_id || '';
+        populateSpeakerSelect(selectedSpeaker);
+        if (st.mode !== 'webgpu') {
+          const progressWrap = $('#model-progress-wrap');
+          if (progressWrap) progressWrap.hidden = true;
+        }
         await refreshModelModalStats();
       } else {
+        const progressWrap = $('#model-progress-wrap');
+        if (progressWrap) progressWrap.hidden = true;
         const cache = await inspectModelDiskCache();
         updateModelHeaderBadge(cache.hasCachedShards);
       }
@@ -2663,6 +2799,17 @@ async function init() {
   });
   $('#btn-toggle-toc').addEventListener('click', () => $('#toc-drawer').classList.toggle('open'));
   $('#btn-close-toc').addEventListener('click', () => $('#toc-drawer').classList.remove('open'));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('#toc-drawer')?.classList?.contains('open')) {
+      $('#toc-drawer').classList.remove('open');
+    }
+  });
+  document.addEventListener('click', (e) => {
+    const drawer = $('#toc-drawer');
+    if (!drawer?.classList?.contains('open')) return;
+    if (e.target?.closest?.('#toc-drawer, #btn-toggle-toc')) return;
+    drawer.classList.remove('open');
+  });
 
   $('#btn-reader-theme').addEventListener('click', () => {
     const next = state.themes[(state.themeIndex + 1) % state.themes.length];
@@ -2693,24 +2840,18 @@ async function init() {
 
   $('#btn-prev-chapter').addEventListener('click', async () => {
     if (!state.book || state.chapterIndex <= 0) return;
-    const wasPlaying = player.playing;
-    if (wasPlaying) player.pause();
-    state.chapterIndex -= 1;
-    await renderActiveChapter({ startChunkIndex: 0 });
-    if (wasPlaying) await player.play(0);
+    await navigateToChapter(state.chapterIndex - 1);
   });
 
   $('#btn-next-chapter').addEventListener('click', async () => {
     if (!state.book || state.chapterIndex >= state.book.chapters.length - 1) return;
-    const wasPlaying = player.playing;
-    if (wasPlaying) player.pause();
-    state.chapterIndex += 1;
-    await renderActiveChapter({ startChunkIndex: 0 });
-    if (wasPlaying) await player.play(0);
+    await navigateToChapter(state.chapterIndex + 1);
   });
 
   // ---- Player Bar ----
   $('#btn-play-pause').addEventListener('click', async () => {
+    chapterNavSeq += 1;
+    pendingChapterNavAutoPlay = false;
     player.unlockAudioFromGesture();
     if (player.playing) {
       player.pause();
@@ -2724,6 +2865,7 @@ async function init() {
   $('#select-profile-quick').addEventListener('change', async (e) => {
     const newId = e.target.value;
     lastShownWarningKey = '';
+    cancelPendingPrecompute();
     editingProfileDraft = null;
     state.activeProfileId = newId;
     state.editingProfileId = newId;
@@ -2782,7 +2924,6 @@ async function init() {
   let activeExportUrl = null;
   let activeExportCleanup = null;
   let activeExportCleanupTimer = null;
-  let activeExportAbortCtrl = null;
 
   async function releaseActiveExport() {
     if (activeExportCleanupTimer !== null) {
@@ -2853,7 +2994,11 @@ async function init() {
       await refreshChapterCacheBadge();
       toast(t('player.exportMp3Success'), 'ok');
     } catch (err) {
-      toast(err?.message || t('player.exportMp3Failed'), 'error');
+      if (exportCtrl?.signal?.aborted || err?.name === 'AbortError') {
+        toast(t('player.exportMp3Interrupted'), 'error');
+      } else {
+        toast(err?.message || t('player.exportMp3Failed'), 'error');
+      }
     } finally {
       if (activeExportAbortCtrl === exportCtrl) activeExportAbortCtrl = null;
       state.exporting = false;
@@ -2878,12 +3023,14 @@ async function init() {
 
   bindDialog($('#dialog-model'), $('#btn-open-model'), $('#btn-close-dialog-model'), refreshModelModalStats);
   bindDialog($('#dialog-profiles'), $('#btn-open-profiles'), $('#btn-close-dialog-profiles'), () => {
+    cancelPendingPrecompute();
     editingProfileDraft = null;
     renderProfileSelectors();
     loadProfileIntoForm(getEditingProfile());
     renderDictionaryList();
   });
   $('#dialog-profiles').addEventListener('close', () => {
+    cancelPendingPrecompute();
     editingProfileDraft = null;
     samplePreviewAbortCtrl?.abort();
     samplePreviewAbortCtrl = null;
@@ -2936,10 +3083,17 @@ async function init() {
   });
 
   // ---- Model Modal Actions ----
+  let modelInitClickSeq = 0;
+
   $('#model-mode-select').addEventListener('change', async (e) => {
     const mode = e.target.value;
+    modelInitClickSeq += 1;
+    $('#btn-init-model').disabled = false;
     $('#model-webgpu-panel').hidden = mode !== 'webgpu';
     $('#model-remote-panel').hidden = mode !== 'remote';
+    if (mode !== 'webgpu') {
+      $('#model-progress-wrap').hidden = true;
+    }
     zonos.configure({ mode });
     await setSetting('zonosMode', mode);
     await refreshModelModalStats();
@@ -2949,22 +3103,32 @@ async function init() {
     const mode = $('#model-mode-select').value;
     const modelsUrl = $('#input-models-url').value.trim() || DEFAULT_HF_WEB_MODELS_URL;
     const remoteUrl = $('#input-remote-url').value.trim() || defaultRemoteServerUrl();
+    if (mode !== 'webgpu') {
+      $('#model-progress-wrap').hidden = true;
+    }
     zonos.configure({ mode, modelsUrl, remoteUrl });
     await setSetting('zonosMode', mode);
     await setSetting('modelsUrl', modelsUrl);
     await setSetting('remoteUrl', remoteUrl);
 
+    const clickSeq = ++modelInitClickSeq;
     const btn = $('#btn-init-model');
     btn.disabled = true;
     startTime = 0;
     try {
       await zonos.init();
+      if (clickSeq !== modelInitClickSeq) return;
+      invalidateModelDiskCacheMemo();
       toast(t('model.initSuccess'), 'ok');
-      await refreshModelModalStats();
+      await refreshModelModalStats({ forceRefresh: true });
     } catch (err) {
+      if (clickSeq !== modelInitClickSeq || err?.superseded) return;
+      $('#model-progress-wrap').hidden = true;
       toast(err?.message || t('model.initFailed'), 'error');
     } finally {
-      btn.disabled = false;
+      if (clickSeq === modelInitClickSeq) {
+        btn.disabled = false;
+      }
     }
   });
 
@@ -3034,6 +3198,10 @@ async function init() {
       toast(t('profiles.precomputeNeedSample'), 'error');
       return;
     }
+    cancelPendingPrecompute();
+    const seq = ++precomputeSeq;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    precomputeAbortCtrl = ctrl;
     state.precomputing = true;
     const btnEmb = $('#btn-precompute-embedding');
     const btnRef = $('#btn-precompute-reference');
@@ -3042,11 +3210,18 @@ async function init() {
     btnRef.disabled = true;
     lastShownWarningKey = '';
 
+    const isStale = () =>
+      seq !== precomputeSeq ||
+      Boolean(ctrl?.signal?.aborted) ||
+      !$('#dialog-profiles')?.open ||
+      state.editingProfileId !== mergedProf.id;
+
     const label =
       kind === 'reference' ? t('profiles.precomputeKindRef') : t('profiles.precomputeKindEmb');
     refStatus.textContent = t('profiles.precomputeComputing', { label });
 
     const onProgress = (p) => {
+      if (isStale()) return;
       if (p?.total > 0) {
         const pct = Math.min(100, Math.round((p.loaded / p.total) * 100));
         refStatus.textContent = t('profiles.precomputeLoadingEncoder', {
@@ -3060,19 +3235,41 @@ async function init() {
       if (kind === 'reference') {
         const res = await zonos.extractVoiceReferenceCodes(mergedProf.reference_audio_base64, {
           onProgress,
+          signal: ctrl?.signal || null,
         });
-        mergedProf.speaker_reference_codes = res.referenceCodes;
-        mergedProf.speaker_reference_frames = res.frames;
-        mergedProf.speaker_mode = 'clone';
+        if (isStale()) return;
+        const latestProf = collectProfileFromForm(getFormEditingProfile() || mergedProf);
+        if (mergedProf.reference_audio_base64 && !latestProf.reference_audio_base64) {
+          latestProf.reference_audio_base64 = mergedProf.reference_audio_base64;
+          latestProf.reference_audio_filename = mergedProf.reference_audio_filename;
+        }
+        latestProf.speaker_reference_codes = res.referenceCodes;
+        latestProf.speaker_reference_frames = res.frames;
+        latestProf.speaker_mode = 'clone';
+        editingProfileDraft = latestProf;
+        const spkModeSel = $('#pf-speaker-mode');
+        if (spkModeSel) spkModeSel.value = 'clone';
+        updateProfileRefStatusUi(latestProf);
         toast(t('profiles.precomputeRefDone', { frames: res.frames }), 'ok');
       } else {
         const res = await zonos.extractVoiceEmbedding(mergedProf.reference_audio_base64, {
           filename: mergedProf.reference_audio_filename || 'reference.wav',
           onProgress,
+          signal: ctrl?.signal || null,
         });
-        mergedProf.speaker_embedding_base64 = res.embeddingBase64;
-        mergedProf.speaker_embedding_name = res.embeddingName;
-        mergedProf.speaker_mode = 'clone';
+        if (isStale()) return;
+        const latestProf = collectProfileFromForm(getFormEditingProfile() || mergedProf);
+        if (mergedProf.reference_audio_base64 && !latestProf.reference_audio_base64) {
+          latestProf.reference_audio_base64 = mergedProf.reference_audio_base64;
+          latestProf.reference_audio_filename = mergedProf.reference_audio_filename;
+        }
+        latestProf.speaker_embedding_base64 = res.embeddingBase64;
+        latestProf.speaker_embedding_name = res.embeddingName;
+        latestProf.speaker_mode = 'clone';
+        editingProfileDraft = latestProf;
+        const spkModeSel = $('#pf-speaker-mode');
+        if (spkModeSel) spkModeSel.value = 'clone';
+        updateProfileRefStatusUi(latestProf);
         toast(
           t('profiles.precomputeEmbDone', {
             sec: res.seconds ? `${res.seconds.toFixed(1)} s, ` : '',
@@ -3081,21 +3278,10 @@ async function init() {
         );
       }
 
-      if (state.profiles.some((p) => p.id === mergedProf.id)) {
-        await saveUserProfile(mergedProf);
-        state.profiles = await loadProfilesWithPresets();
-        if (editingProfileDraft?.id === mergedProf.id) {
-          editingProfileDraft = null;
-        }
-      } else {
-        editingProfileDraft = mergedProf;
-      }
-      if (state.editingProfileId === mergedProf.id) {
-        loadProfileIntoForm(mergedProf);
-      }
-      renderProfileSelectors();
-      await refreshModelModalStats();
+      invalidateModelDiskCacheMemo();
+      await refreshModelModalStats({ forceRefresh: true });
     } catch (err) {
+      if (err?.name === 'AbortError' || isStale()) return;
       const msg = err?.message || String(err);
       const isOom = /out-of-memory|memory|alloc|lost/i.test(msg);
       if (isOom && zonos.ready) {
@@ -3110,12 +3296,15 @@ async function init() {
           'error'
         );
         if (state.editingProfileId === mergedProf.id) {
-          loadProfileIntoForm(mergedProf);
+          updateProfileRefStatusUi(getFormEditingProfile() || mergedProf);
         }
       }
     } finally {
-      state.precomputing = false;
-      applyCloningCapabilitiesToUi(state.cloningCaps, getFormEditingProfile());
+      if (precomputeAbortCtrl === ctrl) precomputeAbortCtrl = null;
+      if (seq === precomputeSeq) {
+        state.precomputing = false;
+        applyCloningCapabilitiesToUi(state.cloningCaps, getFormEditingProfile());
+      }
     }
   }
 
@@ -3129,8 +3318,18 @@ async function init() {
     }
     const baseProf = getFormEditingProfile();
     if (!baseProf) return;
-    const prof = { ...baseProf };
-    const b64 = arrayBufferToBase64(await file.arrayBuffer());
+    const rawBuf = await file.arrayBuffer();
+    if (!$('#dialog-profiles')?.open) {
+      e.target.value = '';
+      return;
+    }
+    const latestBase = getFormEditingProfile();
+    if (!latestBase) {
+      e.target.value = '';
+      return;
+    }
+    const prof = collectProfileFromForm(latestBase);
+    const b64 = arrayBufferToBase64(rawBuf);
     prof.reference_audio_base64 = b64;
     prof.reference_audio_filename = file.name;
     delete prof.speaker_embedding_base64;
@@ -3165,21 +3364,16 @@ async function init() {
     await runVoicePrecompute(getFormEditingProfile(), 'reference', { auto: false });
   });
 
-  $('#btn-clear-precomputed').addEventListener('click', async () => {
+  $('#btn-clear-precomputed').addEventListener('click', () => {
     const baseProf = getFormEditingProfile();
     if (!baseProf) return;
-    const prof = { ...baseProf };
+    cancelPendingPrecompute();
+    const prof = collectProfileFromForm(baseProf);
     delete prof.speaker_embedding_base64;
     delete prof.speaker_embedding_name;
     delete prof.speaker_reference_codes;
     delete prof.speaker_reference_frames;
-    if (editingProfileDraft && editingProfileDraft.id === prof.id) {
-      editingProfileDraft = prof;
-    }
-    if (state.profiles.some((p) => p.id === prof.id)) {
-      await saveUserProfile(prof);
-      state.profiles = await loadProfilesWithPresets();
-    }
+    editingProfileDraft = prof;
     loadProfileIntoForm(prof);
     toast(t('profiles.precomputedCleared'));
   });
@@ -3187,9 +3381,30 @@ async function init() {
   $('#pf-cond-mode').addEventListener('change', syncConditioningControlsState);
   $('#pf-laci').addEventListener('change', syncLaciGuardUI);
   $('#pf-voice-cleanup').addEventListener('change', syncVoiceCleanupUI);
-  $('#btn-reset-controls').addEventListener('click', () => renderControlSliders({}));
+  $('#btn-reset-controls').addEventListener('click', () => {
+    const cur = collectProfileFromForm(getFormEditingProfile());
+    if (cur) {
+      cur.controls = {};
+      editingProfileDraft = cur;
+    }
+    renderControlSliders({});
+  });
+
+  function stripRedundantRawAudioIfNeeded(prof) {
+    if (!prof) return prof;
+    const hasPrecomputed = Boolean(
+      prof.speaker_embedding_base64 ||
+        (Array.isArray(prof.speaker_reference_codes) && prof.speaker_reference_codes.length > 0)
+    );
+    if (hasPrecomputed && !state.cloningCaps.allowReference && 'reference_audio_base64' in prof) {
+      delete prof.reference_audio_base64;
+    }
+    return prof;
+  }
 
   async function applyActiveProfileChange(profileToLoad = null) {
+    chapterNavSeq += 1;
+    pendingChapterNavAutoPlay = false;
     const preserveBlockIndex = getActiveChunkFirstBlockIndex();
     if (player?.playing) player.pause();
     renderProfileSelectors();
@@ -3202,8 +3417,9 @@ async function init() {
   }
 
   $('#btn-save-profile').addEventListener('click', async () => {
+    cancelPendingPrecompute();
     const base = getFormEditingProfile();
-    const updated = collectProfileFromForm(base);
+    const updated = stripRedundantRawAudioIfNeeded(collectProfileFromForm(base));
     await saveUserProfile(updated);
     editingProfileDraft = null;
     lastShownWarningKey = '';
@@ -3248,6 +3464,7 @@ async function init() {
   });
 
   $('#btn-create-profile').addEventListener('click', async () => {
+    cancelPendingPrecompute();
     const fresh = createDefaultProfile();
     await saveUserProfile(fresh);
     editingProfileDraft = null;
@@ -3261,7 +3478,8 @@ async function init() {
   });
 
   $('#btn-new-profile').addEventListener('click', async () => {
-    const base = collectProfileFromForm(getFormEditingProfile());
+    cancelPendingPrecompute();
+    const base = stripRedundantRawAudioIfNeeded(collectProfileFromForm(getFormEditingProfile()));
     base.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
     base.name = `${base.name}${t('profiles.newSuffix')}`;
     await saveUserProfile(base);
@@ -3279,6 +3497,7 @@ async function init() {
       toast(t('profiles.cannotDeleteLast'), 'error');
       return;
     }
+    cancelPendingPrecompute();
     const target = getEditingProfile();
     await deleteUserProfile(target.id);
     editingProfileDraft = null;
@@ -3312,6 +3531,9 @@ async function init() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (file.size > MAX_PROFILE_JSON_BYTES) {
+        throw new Error(`Soubor profilu je příliš velký (max ${Math.round(MAX_PROFILE_JSON_BYTES / (1024 * 1024))} MB).`);
+      }
       const imported = JSON.parse(await file.text());
       const rawItems = Array.isArray(imported) ? imported : [imported];
       const currentProfiles = await loadProfilesWithPresets();
@@ -3329,7 +3551,10 @@ async function init() {
         delete item._deleted;
         delete item._source;
         if (item.speaker_embedding_base64) {
-          decodeFloat32NpyBase64(item.speaker_embedding_base64);
+          const emb = decodeFloat32NpyBase64(item.speaker_embedding_base64);
+          if (emb.length !== 192 || !emb.every(Number.isFinite)) {
+            throw new Error('Neplatný 192D embedding v profilu.');
+          }
         }
         const hadCollision = Boolean(item.id && existingIds.has(item.id));
         if (!item.id || hadCollision) {
@@ -3400,6 +3625,7 @@ async function init() {
   });
 
   $('#btn-reset-presets').addEventListener('click', async () => {
+    cancelPendingPrecompute();
     await resetPresetsToDefaults();
     editingProfileDraft = null;
     state.profiles = await loadProfilesWithPresets();

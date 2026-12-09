@@ -300,6 +300,39 @@ export class AudiobookPlayer {
     this._updateMediaPositionState();
   }
 
+  _clearLoadedAudio() {
+    if (this._currentBlobUrl) {
+      URL.revokeObjectURL(this._currentBlobUrl);
+      this._currentBlobUrl = null;
+    }
+    this._loadedChunkKey = null;
+    if (this.mainAudio && !this.playing) {
+      this.mainAudio.removeAttribute?.('src');
+      if (typeof this.mainAudio.load === 'function') {
+        try {
+          this.mainAudio.load();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  _prepareChapterTransition() {
+    this._activePlaybackReady = false;
+    this._sessionToken += 1;
+    this._abortController?.abort();
+    this._abortController = null;
+    this._cancelLookahead();
+    this._switchingSrc = true;
+    try {
+      this.mainAudio.pause();
+    } catch {
+      /* ignore */
+    }
+    this._switchingSrc = false;
+  }
+
   setContext({ book, chapterIndex, chunks, chunkIndex = 0, profile }) {
     const changedChapter = !this.book || this.book.id !== book?.id || this.chapterIndex !== chapterIndex;
     const prevSig = this.profile ? computeProfileSignature(this.profile) : '';
@@ -317,21 +350,7 @@ export class AudiobookPlayer {
       this.pause();
     }
     if (!book || ((changedChapter || changedProfile || changedChunks) && !this.playing)) {
-      if (this._currentBlobUrl) {
-        URL.revokeObjectURL(this._currentBlobUrl);
-        this._currentBlobUrl = null;
-      }
-      this._loadedChunkKey = null;
-      if (this.mainAudio && !this.playing) {
-        this.mainAudio.removeAttribute?.('src');
-        if (typeof this.mainAudio.load === 'function') {
-          try {
-            this.mainAudio.load();
-          } catch {
-            /* ignore */
-          }
-        }
-      }
+      this._clearLoadedAudio();
     }
     this.book = book;
     this.chapterIndex = chapterIndex;
@@ -339,6 +358,10 @@ export class AudiobookPlayer {
     this.chunkIndex = Math.max(0, Math.min(chunkIndex, Math.max(0, this.chunks.length - 1)));
     this.profile = profile;
     if (changedChapter) {
+      if (this.playing) {
+        this._activePlaybackReady = false;
+        this._cancelLookahead();
+      }
       this._updateMediaMetadata();
     } else if ((changedProfile || changedChunks) && this.playing) {
       this._cancelLookahead();
@@ -409,6 +432,9 @@ export class AudiobookPlayer {
               signal: ctrl.signal,
             }
           );
+          if (ctrl.signal.aborted) {
+            throw new DOMException('The operation was aborted.', 'AbortError');
+          }
 
           const isLastInChapter = targetChunkIndex === snapTotalChunks - 1;
           const rawPauseAfterMs = isLastInChapter
@@ -440,22 +466,30 @@ export class AudiobookPlayer {
             format: 'mp3',
           });
 
-          await putCachedChunkAudio({
-            key: cacheKey,
-            bookId: snapBookId,
-            chapterIndex: snapChapterIndex,
-            chunkIndex: targetChunkIndex,
-            profileSig: sig,
-            audioBuffer: processed.audioBuffer,
-            mimeType: processed.mimeType,
-            durationSec: processed.durationSec,
-            maxCacheBytes: this.audioCacheMaxBytes,
-          });
+          if (ctrl.signal.aborted) {
+            throw new DOMException('The operation was aborted.', 'AbortError');
+          }
 
-          this._emit('chunk-cached', {
-            chunkIndex: targetChunkIndex,
-            warnings,
-          });
+          if (this.book?.id === snapBookId) {
+            await putCachedChunkAudio({
+              key: cacheKey,
+              bookId: snapBookId,
+              chapterIndex: snapChapterIndex,
+              chunkIndex: targetChunkIndex,
+              profileSig: sig,
+              audioBuffer: processed.audioBuffer,
+              mimeType: processed.mimeType,
+              durationSec: processed.durationSec,
+              maxCacheBytes: this.audioCacheMaxBytes,
+            });
+          }
+
+          if (this.book?.id === snapBookId) {
+            this._emit('chunk-cached', {
+              chunkIndex: targetChunkIndex,
+              warnings,
+            });
+          }
           return {
             buffer: processed.audioBuffer,
             mimeType: processed.mimeType,
@@ -562,7 +596,10 @@ export class AudiobookPlayer {
   }
 
   async play(specificChunkIndex = null) {
-    if (!this.book || !this.chunks.length) return;
+    if (!this.book || !this.chunks.length) {
+      if (this.playing) this.pause();
+      return;
+    }
     this.unlockAudioFromGesture();
 
     if (specificChunkIndex !== null && specificChunkIndex >= 0 && specificChunkIndex < this.chunks.length) {
@@ -659,7 +696,7 @@ export class AudiobookPlayer {
       this._updateMediaPositionState();
     } catch (err) {
       this._switchingSrc = false;
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError' && (token !== this._sessionToken || !this.playing)) return;
       this.pause();
       this._emit('error', { message: err?.message || String(err) });
     }
@@ -671,6 +708,7 @@ export class AudiobookPlayer {
       this.chunkIndex += 1;
       await this._playCurrentChunk(this._sessionToken);
     } else if (this.book && this.chapterIndex + 1 < this.book.chapters.length) {
+      this._prepareChapterTransition();
       // Request app controller to switch to the next chapter and continue seamless playback
       this._emit('chapter-ended', { nextChapterIndex: this.chapterIndex + 1 });
     } else {
@@ -707,12 +745,23 @@ export class AudiobookPlayer {
 
   async prevChunk() {
     if (!this.chunks.length) return;
+    if (this.chunkIndex === 0 && this.book && this.chapterIndex > 0) {
+      const autoPlay = this.playing;
+      if (this.playing) {
+        this._prepareChapterTransition();
+      } else {
+        this._clearLoadedAudio();
+      }
+      this._emit('chapter-prev', { prevChapterIndex: this.chapterIndex - 1, autoPlay });
+      return;
+    }
     const nextIdx = Math.max(0, this.chunkIndex - 1);
     if (this.playing) {
       await this.play(nextIdx);
     } else {
       this.chunkIndex = nextIdx;
-      this._loadedChunkKey = null;
+      this._clearLoadedAudio();
+      this._updateMediaMetadata();
       this._emit('chunk-active', {
         chapterIndex: this.chapterIndex,
         chunkIndex: this.chunkIndex,
@@ -729,7 +778,8 @@ export class AudiobookPlayer {
         await this.play(nextIdx);
       } else {
         this.chunkIndex = nextIdx;
-        this._loadedChunkKey = null;
+        this._clearLoadedAudio();
+        this._updateMediaMetadata();
         this._emit('chunk-active', {
           chapterIndex: this.chapterIndex,
           chunkIndex: this.chunkIndex,
@@ -737,7 +787,13 @@ export class AudiobookPlayer {
         });
       }
     } else if (this.book && this.chapterIndex + 1 < this.book.chapters.length) {
-      this._emit('chapter-ended', { nextChapterIndex: this.chapterIndex + 1, autoPlay: this.playing });
+      const autoPlay = this.playing;
+      if (this.playing) {
+        this._prepareChapterTransition();
+      } else {
+        this._clearLoadedAudio();
+      }
+      this._emit('chapter-ended', { nextChapterIndex: this.chapterIndex + 1, autoPlay });
     }
   }
 

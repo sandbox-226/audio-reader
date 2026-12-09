@@ -368,6 +368,20 @@ export class ZonosBrowserEngine {
     this._gpuProbeMemo = null;
     this._gpuProbePromise = null;
     this._webModPromise = null;
+    this._initToken = 0;
+    this._initPromise = null;
+    this._initAbortCtrl = null;
+  }
+
+  _abortPendingInit() {
+    if (this._initAbortCtrl) {
+      try {
+        this._initAbortCtrl.abort();
+      } catch {
+        /* ignore */
+      }
+      this._initAbortCtrl = null;
+    }
   }
 
   setCloningCapabilities(caps) {
@@ -472,6 +486,9 @@ export class ZonosBrowserEngine {
   }
 
   disposeWebGpu() {
+    this._initToken += 1;
+    this._abortPendingInit();
+    this._initPromise = null;
     try {
       this._webMod?.engine?.dispose?.();
     } catch {
@@ -485,6 +502,11 @@ export class ZonosBrowserEngine {
     if (mode && mode !== this.mode) {
       if (this.mode === 'webgpu' && mode === 'remote') {
         this.disposeWebGpu();
+      } else {
+        this._initToken += 1;
+        this._abortPendingInit();
+        this._initPromise = null;
+        this.loading = false;
       }
       this.mode = mode;
       this.ready = false;
@@ -505,6 +527,10 @@ export class ZonosBrowserEngine {
       if (nextRemote !== this.remoteUrl) {
         this.remoteUrl = nextRemote;
         if (this.mode === 'remote') {
+          this._initToken += 1;
+          this._abortPendingInit();
+          this._initPromise = null;
+          this.loading = false;
           this.ready = false;
           this.lastError = null;
         }
@@ -527,6 +553,9 @@ export class ZonosBrowserEngine {
 
   async init() {
     if (this.ready) return;
+    if (this.loading && this._initPromise) {
+      return this._initPromise;
+    }
     if (this.loading) {
       return new Promise((resolve, reject) => {
         const unsub = this.onStateChange((st) => {
@@ -539,63 +568,142 @@ export class ZonosBrowserEngine {
       });
     }
 
+    const token = ++this._initToken;
+    const initCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    this._initAbortCtrl = initCtrl;
+    const targetMode = this.mode;
+    const targetModelsUrl = this.modelsUrl;
+    const targetRemoteUrl = this.remoteUrl;
+
+    const isCurrentInit = () =>
+      token === this._initToken &&
+      this.mode === targetMode &&
+      (targetMode === 'webgpu' ? this.modelsUrl === targetModelsUrl : this.remoteUrl === targetRemoteUrl);
+
+    const assertCurrentInit = () => {
+      if (!isCurrentInit()) {
+        const err = new Error('Inicializace ZONOS3 byla přerušena změnou nastavení.');
+        err.superseded = true;
+        throw err;
+      }
+    };
+
     this.loading = true;
     this.lastError = null;
     this._emitState();
 
-    try {
-      if (this.mode === 'remote') {
-        const healthRes = await fetch(`${this.remoteUrl}/v2/health`);
-        if (!healthRes.ok) {
-          throw new Error(`Vzdálený ZONOS3 server na ${this.remoteUrl} neodpovídá (${healthRes.status}).`);
-        }
-      } else {
-        // Request Persistent Storage so Safari/iOS/Chrome keeps the ~1 GB model cache on disk
-        await requestPersistentStorage();
-
-        await this._ensureWebMod();
-
-        await this._webMod.engine.init(
-          (progress) => {
-            for (const cb of this._progressListeners) cb(progress);
-          },
-          {
-            base: this.modelsUrl,
-            cache: true,
+    const runPromise = (async () => {
+      try {
+        if (targetMode === 'remote') {
+          const healthCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+          let timedOut = false;
+          const onParentAbort = () => healthCtrl?.abort();
+          if (initCtrl?.signal && healthCtrl) {
+            if (initCtrl.signal.aborted) healthCtrl.abort();
+            else initCtrl.signal.addEventListener('abort', onParentAbort, { once: true });
           }
-        );
+          const healthTimer =
+            healthCtrl && typeof setTimeout === 'function'
+              ? setTimeout(() => {
+                  timedOut = true;
+                  healthCtrl.abort();
+                }, 8000)
+              : null;
+          let healthRes;
+          try {
+            healthRes = await fetch(
+              `${targetRemoteUrl}/v2/health`,
+              healthCtrl ? { signal: healthCtrl.signal } : {}
+            );
+          } catch (err) {
+            assertCurrentInit();
+            if (timedOut) {
+              throw new Error(`Vzdálený ZONOS3 server na ${targetRemoteUrl} neodpověděl včas (timeout).`);
+            }
+            throw err;
+          } finally {
+            if (healthTimer !== null && typeof clearTimeout === 'function') {
+              clearTimeout(healthTimer);
+            }
+            if (initCtrl?.signal && typeof initCtrl.signal.removeEventListener === 'function') {
+              initCtrl.signal.removeEventListener('abort', onParentAbort);
+            }
+          }
+          assertCurrentInit();
+          if (!healthRes.ok) {
+            throw new Error(`Vzdálený ZONOS3 server na ${targetRemoteUrl} neodpovídá (${healthRes.status}).`);
+          }
+        } else {
+          // Request Persistent Storage so Safari/iOS/Chrome keeps the ~1 GB model cache on disk
+          await requestPersistentStorage();
+          assertCurrentInit();
+
+          await this._ensureWebMod();
+          assertCurrentInit();
+
+          await this._webMod.engine.init(
+            (progress) => {
+              if (token !== this._initToken) return;
+              for (const cb of this._progressListeners) cb(progress);
+            },
+            {
+              base: targetModelsUrl,
+              cache: true,
+            }
+          );
+          assertCurrentInit();
+        }
+
+        // Fetch capabilities, speakers & controls metadata
+        const fetchInit = initCtrl ? { signal: initCtrl.signal } : {};
+        const [capRes, spkRes, ctrlRes] = await Promise.all([
+          this._apiFetch('/v2/capabilities', fetchInit),
+          this._apiFetch('/v2/speakers', fetchInit),
+          this._apiFetch('/v2/controls', fetchInit),
+        ]);
+        assertCurrentInit();
+
+        const nextCaps = capRes.ok ? await capRes.json() : null;
+        const nextSpeakers = spkRes.ok ? (await spkRes.json()).speakers || [] : null;
+        const nextControls = ctrlRes.ok ? await ctrlRes.json() : null;
+        assertCurrentInit();
+
+        const [gpuInfo, diskCache] = await Promise.all([
+          targetMode === 'webgpu' ? this.probeWebGpuSupport() : Promise.resolve(null),
+          inspectModelDiskCache({ forceRefresh: targetMode === 'webgpu' }),
+        ]);
+        assertCurrentInit();
+
+        if (nextCaps !== null) this.capabilities = nextCaps;
+        if (nextSpeakers !== null) this.speakers = nextSpeakers;
+        if (nextControls !== null) this.controlsDoc = nextControls;
+        this.setCloningCapabilities(evaluateCloningCapabilities(diskCache, targetMode, gpuInfo));
+
+        this.ready = true;
+        this.loading = false;
+        this._emitState();
+      } catch (err) {
+        if (isCurrentInit()) {
+          this.loading = false;
+          this.ready = false;
+          this.lastError = err?.message || String(err);
+          this._emitState();
+        } else if (err && typeof err === 'object') {
+          err.superseded = true;
+        }
+        throw err;
+      } finally {
+        if (this._initAbortCtrl === initCtrl) {
+          this._initAbortCtrl = null;
+        }
+        if (this._initPromise === runPromise) {
+          this._initPromise = null;
+        }
       }
+    })();
 
-      // Fetch capabilities, speakers & controls metadata
-      const [capRes, spkRes, ctrlRes] = await Promise.all([
-        this._apiFetch('/v2/capabilities'),
-        this._apiFetch('/v2/speakers'),
-        this._apiFetch('/v2/controls'),
-      ]);
-
-      if (capRes.ok) this.capabilities = await capRes.json();
-      if (spkRes.ok) {
-        const spkJson = await spkRes.json();
-        this.speakers = spkJson.speakers || [];
-      }
-      if (ctrlRes.ok) this.controlsDoc = await ctrlRes.json();
-
-      const [gpuInfo, diskCache] = await Promise.all([
-        this.mode === 'webgpu' ? this.probeWebGpuSupport() : Promise.resolve(null),
-        inspectModelDiskCache(),
-      ]);
-      this.setCloningCapabilities(evaluateCloningCapabilities(diskCache, this.mode, gpuInfo));
-
-      this.ready = true;
-      this.loading = false;
-      this._emitState();
-    } catch (err) {
-      this.loading = false;
-      this.ready = false;
-      this.lastError = err?.message || String(err);
-      this._emitState();
-      throw err;
-    }
+    this._initPromise = runPromise;
+    return runPromise;
   }
 
   buildGeneratePayload(text, profile, bookLanguage = 'cs') {
@@ -618,19 +726,29 @@ export class ZonosBrowserEngine {
       laci: Boolean(profile?.laci),
     };
 
-    if (profile?.seed !== null && profile?.seed !== undefined && profile?.seed !== '') {
-      payload.seed = Number(profile.seed);
+    if (profile?.seed !== null && profile?.seed !== undefined && String(profile.seed).trim() !== '') {
+      const seedNum = Number(profile.seed);
+      if (Number.isFinite(seedNum)) {
+        payload.seed = Math.round(seedNum);
+      }
     }
 
     const condValues = {};
-    if (profile?.speaking_rate !== null && profile?.speaking_rate !== undefined && profile?.speaking_rate !== '') {
-      condValues.speaking_rate = Number(profile.speaking_rate);
+    if (
+      profile?.speaking_rate !== null &&
+      profile?.speaking_rate !== undefined &&
+      String(profile.speaking_rate).trim() !== ''
+    ) {
+      const rateNum = Number(profile.speaking_rate);
+      if (Number.isFinite(rateNum)) condValues.speaking_rate = rateNum;
     }
-    if (profile?.loudness !== null && profile?.loudness !== undefined && profile?.loudness !== '') {
-      condValues.loudness = Number(profile.loudness);
+    if (profile?.loudness !== null && profile?.loudness !== undefined && String(profile.loudness).trim() !== '') {
+      const loudNum = Number(profile.loudness);
+      if (Number.isFinite(loudNum)) condValues.loudness = loudNum;
     }
-    if (profile?.fmax !== null && profile?.fmax !== undefined && profile?.fmax !== '') {
-      condValues.fmax = Number(profile.fmax);
+    if (profile?.fmax !== null && profile?.fmax !== undefined && String(profile.fmax).trim() !== '') {
+      const fmaxNum = Number(profile.fmax);
+      if (Number.isFinite(fmaxNum)) condValues.fmax = fmaxNum;
     }
     if (Object.keys(condValues).length) {
       payload.condition_values = condValues;
@@ -816,8 +934,10 @@ export class ZonosBrowserEngine {
             for (const cb of this._encoderProgressListeners) cb(p);
           });
           mod.engine.onFatal((msg) => {
+            if (this.mode !== 'webgpu') return;
             this.lastError = msg;
             this.ready = false;
+            this.loading = false;
             this._emitState();
           });
           return mod;
@@ -830,7 +950,13 @@ export class ZonosBrowserEngine {
     return this._webModPromise;
   }
 
-  async extractVoiceEmbedding(audioBase64, { filename = 'reference.wav', onProgress = null } = {}) {
+  async extractVoiceEmbedding(
+    audioBase64,
+    { filename = 'reference.wav', onProgress = null, signal = null } = {}
+  ) {
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     if (!audioBase64) throw new Error('Chybí referenční nahrávka pro výpočet embeddingu.');
     const baseName = String(filename || 'reference').replace(/\.[^.]+$/, '');
     const embeddingName = `${baseName || 'speaker'}.npy`;
@@ -848,19 +974,41 @@ export class ZonosBrowserEngine {
           speaker_audio_name: filename,
           label: baseName || 'speaker',
         }),
+        signal,
       });
       if (!createRes.ok) {
         throw new Error(`Vzdálené uložení vzorku selhalo (${createRes.status}).`);
       }
       const created = await createRes.json();
-      const embRes = await fetch(`${this.remoteUrl}/v2/speakers/${encodeURIComponent(created.id)}/embedding`, {
-        headers: { 'x-tts-session-id': sessionId },
-      });
-      if (!embRes.ok) {
-        throw new Error(`Vzdálený výpočet embeddingu selhal (${embRes.status}).`);
+      if (!created?.id) {
+        throw new Error('Vzdálený server nevrátil ID dočasného hlasu.');
       }
-      const embJson = await embRes.json();
-      const arr = Float32Array.from(embJson.embedding || []);
+      const speakerId = encodeURIComponent(created.id);
+      let embJson;
+      try {
+        const embRes = await fetch(`${this.remoteUrl}/v2/speakers/${speakerId}/embedding`, {
+          headers: { 'x-tts-session-id': sessionId },
+          signal,
+        });
+        if (!embRes.ok) {
+          throw new Error(`Vzdálený výpočet embeddingu selhal (${embRes.status}).`);
+        }
+        embJson = await embRes.json();
+      } finally {
+        await fetch(`${this.remoteUrl}/v2/speakers/${speakerId}`, {
+          method: 'DELETE',
+          headers: { 'x-tts-session-id': sessionId },
+        }).catch(() => {});
+      }
+      const rawVec = embJson?.embedding;
+      if (
+        !Array.isArray(rawVec) ||
+        rawVec.length !== 192 ||
+        !rawVec.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ) {
+        throw new Error('Vzdálený server nevrátil platný 192D vektor embeddingu.');
+      }
+      const arr = Float32Array.from(rawVec);
       return {
         embeddingBase64: encodeFloat32NpyBase64(arr),
         embeddingName,
@@ -870,6 +1018,9 @@ export class ZonosBrowserEngine {
     }
 
     await requestPersistentStorage();
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     const mod = await this._ensureWebMod();
     const maxSeconds = this.cloningCapabilities?.isolatedEmbedding ? 15 : 30;
     const res = await mod.extractVoiceIsolated({
@@ -879,7 +1030,9 @@ export class ZonosBrowserEngine {
       cache: true,
       maxSeconds,
       onProgress,
+      signal,
     });
+    await inspectModelDiskCache({ forceRefresh: true }).catch(() => {});
     return {
       embeddingBase64: encodeFloat32NpyBase64(res.embedding),
       embeddingName,
@@ -888,7 +1041,10 @@ export class ZonosBrowserEngine {
     };
   }
 
-  async extractVoiceReferenceCodes(audioBase64, { onProgress = null } = {}) {
+  async extractVoiceReferenceCodes(audioBase64, { onProgress = null, signal = null } = {}) {
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     if (!audioBase64) throw new Error('Chybí referenční nahrávka pro výpočet referenčních kódů.');
     if (this.mode === 'remote') {
       throw new Error('Předpočítání referenčních kódů v prohlížeči vyžaduje režim WebGPU (≥ 4096 MB).');
@@ -897,6 +1053,9 @@ export class ZonosBrowserEngine {
       throw new Error('Referenční prefix vyžaduje WebGPU ≥ 4096 MB a ~2,8 GB volného úložiště.');
     }
     await requestPersistentStorage();
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     const mod = await this._ensureWebMod();
     const res = await mod.extractVoiceIsolated({
       kind: 'reference',
@@ -905,7 +1064,9 @@ export class ZonosBrowserEngine {
       cache: true,
       maxSeconds: 20,
       onProgress,
+      signal,
     });
+    await inspectModelDiskCache({ forceRefresh: true }).catch(() => {});
     const referenceCodes = packReferenceCodes(res.codes, res.codebooks || 10, 300);
     return {
       referenceCodes,

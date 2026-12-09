@@ -59,11 +59,12 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **IndexedDB** | `profiles` | Všechny uložené i upravené hlasové profily | Výchozí profily se načtou při prvním spuštění z [`presets/profiles.json`](presets/profiles.json). |
 | **IndexedDB** | `dictionary` | Pravidla uživatelského slovníku výslovnosti | Výchozí pravidla se načtou z [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad konfigurovatelný limit** (`200 MB – 10 GB`, výchozí **1 GB**; aktuální kapitola je při promazávání chráněná). |
-| **IndexedDB** | `settings` | Aktivní profil, velikost písma, motiv, režim modelu, URL, lookahead, cooldown, limit MP3 cache, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-1.10` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **IndexedDB** | `audio_cache_meta` | Lehká metadata k `audio_cache` (velikost, čas posledního přístupu, ID knihy/kapitoly) | Umožňuje okamžité statistiky a LRU úklid bez načítání celých MP3 blobů. |
+| **IndexedDB** | `settings` | Aktivní profil, jazyk rozhraní (`uiLang`), velikost písma, motiv, režim modelu, URL, lookahead, cooldown, limit MP3 cache, Wake Lock | Drobná nastavení rozhraní. |
+| **Cache Storage** | `epub-zonos-shell-1.11` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
-| **localStorage** | `uiLocale` | Jazyk uživatelského rozhraní (`cs` / `en`) | Okamžité načtení jazyka při startu. |
+| **sessionStorage** | `epub_reader_auto_updated_to` | Verze posledního automatického reloadu po aktualizaci SW | Pojistka proti smyčce obnovování během jedné relace. |
 
 ### Kde a jak co smazat (přehled na jednom místě)
 
@@ -75,7 +76,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **Starou verzi aplikace (shell cache)** | **Pull-to-Refresh** (potáhnutí prstem dolů na horním okraji) | Dočasná cache souborů aplikace (`epub-zonos-shell-*`) a obnoví se nejnovější verze | Stažený model (~1 GB), knihy, profily, slovník i MP3 audio cache |
 | **Předpočítaný hlas v jednom profilu** | **`🎙 Hlasy`** → `✕ Smazat předpočítaný hlas` | Uložený 192D embedding a referenční kódy v daném profilu | Ostatní nastavení profilu i celý zbytek dat |
 | **Obnovit profily a slovník na výchozí stav** | **`🎙 Hlasy`** → `↺ Obnovit výchozí z projektu` | Smaže vaše úpravy profilů i slovníku a obnoví výchozí presety | Nahrané knihy, rozečtené pozice i stažený WebGPU model |
-| **Úplně všechno (tovární reset)** | Nastavení prohlížeče (*Vymazat data webu*) | Veškerá data webu (IndexedDB, Cache Storage, OPFS, localStorage) | — |
+| **Úplně všechno (tovární reset)** | Nastavení prohlížeče (*Vymazat data webu*) | Veškerá data webu (IndexedDB, Cache Storage, OPFS, sessionStorage) | — |
 
 ---
 

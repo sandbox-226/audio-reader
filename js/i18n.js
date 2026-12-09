@@ -415,6 +415,7 @@ export const TRANSLATIONS = {
     'manual.langAria': 'Jazyk manuálu',
     'manual.loading': 'Načítám manuál…',
     'manual.loadFailed': 'Nepodařilo se načíst soubor manuálu.',
+    'dialog.closeAria': 'Zavřít okno',
   },
 
   en: {
@@ -824,6 +825,7 @@ export const TRANSLATIONS = {
     'manual.langAria': 'Manual language',
     'manual.loading': 'Loading manual…',
     'manual.loadFailed': 'Could not load the manual file.',
+    'dialog.closeAria': 'Close dialog',
   },
 };
 

@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = '1.10';
+const APP_VERSION = '1.11';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const SHELL_ASSETS = [
   './',
@@ -87,21 +87,6 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/v1/') || url.pathname.startsWith('/v2/')) return;
   // Let version-check and Pull-to-Refresh probes hit the network directly without SW interception
   if (/[?&](?:_chk|_ptr)=/.test(url.search)) return;
-
-  if (url.pathname.includes('/web-engine/')) {
-    event.respondWith(
-      caches.open(SHELL_CACHE).then(async (cache) => {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        const res = await fetch(request);
-        if (res.status === 200 && res.type === 'basic') {
-          event.waitUntil(cache.put(request, res.clone()).catch(() => {}));
-        }
-        return res;
-      })
-    );
-    return;
-  }
 
   // Never pass { cache: 'reload' } directly on a navigate Request (throws TypeError in Safari/WebKit)
   const networkFetch =

@@ -10,14 +10,16 @@ export const ZONOS_ACTIVE_MODEL_CACHE = 'zonos3-web-models-v6';
 let dbPromise = null;
 let _modelCacheMemo = null;
 let _modelCacheInspectPromise = null;
+let _modelCacheGeneration = 0;
 let _shardSizeMemo = new Map();
-let _shardSizeMemoLoaded = false;
+let _shardSizeMemoPromise = null;
 let _audioCacheTotalBytes = null;
 let _audioCacheMetaReady = false;
 let _audioCacheMetaSyncPromise = null;
 let _audioCacheGeneration = 0;
 
 export function invalidateModelDiskCacheMemo() {
+  _modelCacheGeneration += 1;
   _modelCacheMemo = null;
   _modelCacheInspectPromise = null;
 }
@@ -26,8 +28,9 @@ export function resetDbConnectionForTests() {
   dbPromise = null;
   _modelCacheMemo = null;
   _modelCacheInspectPromise = null;
+  _modelCacheGeneration = 0;
   _shardSizeMemo = new Map();
-  _shardSizeMemoLoaded = false;
+  _shardSizeMemoPromise = null;
   _audioCacheTotalBytes = null;
   _audioCacheMetaReady = false;
   _audioCacheMetaSyncPromise = null;
@@ -961,6 +964,7 @@ export async function inspectModelDiskCache({ forceRefresh = false } = {}) {
     return _modelCacheInspectPromise.then((res) => ({ ...res }));
   }
 
+  const gen = _modelCacheGeneration;
   const runPromise = (async () => {
     const info = {
       cacheApiAvailable: typeof caches !== 'undefined',
@@ -998,22 +1002,26 @@ export async function inspectModelDiskCache({ forceRefresh = false } = {}) {
 
     if (typeof caches === 'undefined') return info;
 
-    if (!_shardSizeMemoLoaded) {
-      _shardSizeMemoLoaded = true;
-      try {
-        const persistedSizes = await getSetting('modelShardSizes', null);
-        if (persistedSizes && typeof persistedSizes === 'object') {
-          for (const [k, v] of Object.entries(persistedSizes)) {
-            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-              _shardSizeMemo.set(k, v);
+    if (!_shardSizeMemoPromise) {
+      const loadGen = _modelCacheGeneration;
+      _shardSizeMemoPromise = (async () => {
+        try {
+          const persistedSizes = await getSetting('modelShardSizes', null);
+          if (loadGen === _modelCacheGeneration && persistedSizes && typeof persistedSizes === 'object') {
+            for (const [k, v] of Object.entries(persistedSizes)) {
+              if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+                _shardSizeMemo.set(k, v);
+              }
             }
           }
+        } catch {
+          /* ignore when IDB is unavailable */
         }
-      } catch {
-        /* ignore when IDB is unavailable */
-      }
+      })();
     }
+    await _shardSizeMemoPromise;
 
+    const localSizes = new Map(gen === _modelCacheGeneration ? _shardSizeMemo : []);
     let sizesDirty = false;
     const seenSizeKeys = new Set();
 
@@ -1028,12 +1036,12 @@ export async function inspectModelDiskCache({ forceRefresh = false } = {}) {
         for (const req of reqs) {
           const u = req.url || '';
           const sizeKey = `${cname}::${u}`;
-          let entryBytes = _shardSizeMemo.get(sizeKey);
+          let entryBytes = localSizes.get(sizeKey);
           if (entryBytes === undefined) {
             const res = await cache.match(req);
             if (!res) continue;
             entryBytes = await measureResponseBytesStreaming(res);
-            _shardSizeMemo.set(sizeKey, entryBytes);
+            localSizes.set(sizeKey, entryBytes);
             sizesDirty = true;
           }
           seenSizeKeys.add(sizeKey);
@@ -1054,21 +1062,26 @@ export async function inspectModelDiskCache({ forceRefresh = false } = {}) {
           }
         }
       }
-      for (const k of Array.from(_shardSizeMemo.keys())) {
+      for (const k of Array.from(localSizes.keys())) {
         if (!seenSizeKeys.has(k)) {
-          _shardSizeMemo.delete(k);
+          localSizes.delete(k);
           sizesDirty = true;
         }
       }
-      if (sizesDirty) {
-        await setSetting('modelShardSizes', Object.fromEntries(_shardSizeMemo)).catch(() => {});
+      if (gen === _modelCacheGeneration) {
+        _shardSizeMemo = localSizes;
+        if (sizesDirty) {
+          await setSetting('modelShardSizes', Object.fromEntries(localSizes)).catch(() => {});
+        }
       }
       info.hasRefEncoderCached = hasEncoder && hasTeacher;
       info.hasCachedShards = info.shardCount > 0 && info.baseModelBytes > 50 * 1024 * 1024;
     } catch (err) {
       console.warn('Chyba při kontrole diskové cache modelu:', err);
     }
-    _modelCacheMemo = { ts: Date.now(), info };
+    if (gen === _modelCacheGeneration) {
+      _modelCacheMemo = { ts: Date.now(), info };
+    }
     return info;
   })();
 
@@ -1098,7 +1111,7 @@ export async function clearAppShellCaches() {
 export async function clearModelDiskCache() {
   invalidateModelDiskCacheMemo();
   _shardSizeMemo.clear();
-  _shardSizeMemoLoaded = true;
+  _shardSizeMemoPromise = Promise.resolve();
   await setSetting('modelShardSizes', {}).catch(() => {});
   if (typeof caches === 'undefined') return 0;
   const keys = await caches.keys();
@@ -1109,5 +1122,6 @@ export async function clearModelDiskCache() {
       removed++;
     }
   }
+  invalidateModelDiskCacheMemo();
   return removed;
 }

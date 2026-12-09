@@ -59,11 +59,12 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `profiles` | All saved and edited voice profiles | Initial presets are loaded on first launch from [`presets/profiles.json`](presets/profiles.json). |
 | **IndexedDB** | `dictionary` | Custom pronunciation & replacement rules | Initial rules are loaded from [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above configurable limit** (`200 MB – 10 GB`, default **1 GB**; the active chapter is protected during cleanup). |
-| **IndexedDB** | `settings` | Active profile, font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.10` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **IndexedDB** | `audio_cache_meta` | Lightweight metadata for `audio_cache` (byte size, last access timestamp, book/chapter IDs) | Enables instant cache stats and LRU eviction without loading MP3 blobs. |
+| **IndexedDB** | `settings` | Active profile, interface language (`uiLang`), font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
+| **Cache Storage** | `epub-zonos-shell-1.11` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; automatically deleted once downloaded or aborted. |
-| **localStorage** | `uiLocale` | Interface language (`cs` / `en`) | Instant language selection on page load. |
+| **sessionStorage** | `epub_reader_auto_updated_to` | Version targeted by the last automatic SW update reload | Reload loop guard within the current browser session. |
 
 ### Where and How to Clear Cache & Stored Data
 
@@ -75,7 +76,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **Old app version (shell cache only)** | **Pull-to-Refresh** (pull down at top of page) | Temporary app shell files (`epub-zonos-shell-*`) and loads latest version | Downloaded ~1 GB model, books, profiles, dictionary, and chunk MP3 cache |
 | **Precomputed voice inside a profile** | **`🎙 Voices`** → `✕ Clear precomputed voice` | Saved 192D embedding and reference codes in that profile | All other profile settings and everything else |
 | **Reset profiles & dictionary to defaults** | **`🎙 Voices`** → `↺ Restore project defaults` | Clears custom edits to profiles & dictionary and restores project presets | Uploaded books, bookmarks, and the WebGPU model |
-| **Complete factory reset** | Browser settings (*Clear site data*) | Everything stored for this site (IndexedDB, Cache Storage, OPFS, localStorage) | — |
+| **Complete factory reset** | Browser settings (*Clear site data*) | Everything stored for this site (IndexedDB, Cache Storage, OPFS, sessionStorage) | — |
 
 ---
 
@@ -107,7 +108,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 
 The bottom player bar appears once a book (or sample chapter) is open:
 
-* **`⏮` / `▶ Play` (`⏸ Pause`) / `⏭`** — jump to previous chunk, play/pause, or jump to next chunk. At chapter boundaries, playback automatically advances across chapters.
+* **`⏮` / `▶ Play` (`⏸ Pause`) / `⏭`** — jump to previous chunk, play/pause, or jump to next chunk. At the start or end of a chapter, smoothly navigates to the previous or next chapter.
 * **Status display** — shows `Ch. X/Y · Chunk A/B`, cached count (`Cached: N/M`), and `Synthesizing…` progress during synthesis.
 * **Quick voice selector** — switches the active voice profile immediately; if playback is running, it briefly pauses, rebuilds the chapter around the same paragraph, and **automatically resumes with the new voice**.
 * **Playback speed (`0.85×` to `1.5×`)** — adjusts playback rate in the browser while preserving natural vocal pitch (`preservesPitch = true`), without regenerating cached chunks.
