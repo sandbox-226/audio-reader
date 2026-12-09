@@ -54,16 +54,17 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 
 | Úložiště | Název / Identifikátor | Co obsahuje | Poznámka |
 |---|---|---|---|
-| **IndexedDB** (`epub-zonos-reader-v1`) | `books` | Nahrané `.epub` soubory (surová data + název, autor, obálka) | Uloženo trvale, dokud knihu nesmažete v Knihovně. |
+| **IndexedDB** (`epub-zonos-reader-v1`) | `books` | Metadata nahraných `.epub` knih (ID, název, autor, obálka, struktura kapitol) | Uloženo trvale, dokud knihu nesmažete v Knihovně; hrubá binární data jsou odděleně v `book_blobs`. |
+| **IndexedDB** | `book_blobs` | Surová binární data (`.epub`) ke každé uložené knize | Načítá se až při potřebě, takže otevření Knihovny je okamžité. |
 | **IndexedDB** | `book_progress` | Rozečtená kapitola a blok (`chapterIndex`, `chunkIndex`) pro každou knihu | Odděleno od samotné knihy, aby se při čtení nekopíroval celý EPUB. |
 | **IndexedDB** | `profiles` | Všechny uložené i upravené hlasové profily | Výchozí profily se načtou při prvním spuštění z [`presets/profiles.json`](presets/profiles.json). |
 | **IndexedDB** | `dictionary` | Pravidla uživatelského slovníku výslovnosti | Výchozí pravidla se načtou z [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad konfigurovatelný limit** (`200 MB – 10 GB`, výchozí **1 GB**; aktuální kapitola je při promazávání chráněná). |
-| **IndexedDB** | `audio_cache_meta` | Lehká metadata k `audio_cache` (velikost, čas posledního přístupu, ID knihy/kapitoly) | Umožňuje okamžité statistiky a LRU úklid bez načítání celých MP3 blobů. |
+| **IndexedDB** | `audio_cache_meta` | Lehká metadata k `audio_cache` (velikost, čas posledního přístupu pro LRU, ID knihy/kapitoly) | Při přehrání se obnoví čas přístupu, což umožňuje přesné LRU vyřazování bez čtení MP3 blobů. |
 | **IndexedDB** | `settings` | Aktivní profil, jazyk rozhraní (`uiLang`), velikost písma, motiv, režim modelu, URL, lookahead, cooldown, limit MP3 cache, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-1.11` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **Cache Storage** | `epub-zonos-shell-1.12` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
-| **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); po stažení nebo přerušení se okamžitě smaže. |
+| **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); při přerušení se smaže hned, po dokončení nejpozději do 15 min nebo při dalším exportu (dost času pro sdílení na iOS). |
 | **sessionStorage** | `epub_reader_auto_updated_to` | Verze posledního automatického reloadu po aktualizaci SW | Pojistka proti smyčce obnovování během jedné relace. |
 
 ### Kde a jak co smazat (přehled na jednom místě)
@@ -120,8 +121,10 @@ Spodní lišta přehrávače se zobrazí po otevření knihy (nebo ukázkové ka
 * Opětovným klepnutím na tlačítko můžete přednačítání kdykoli přerušit.
 
 ### `⬇ MP3 kapitola`
-* Vygeneruje všechny dosud neuložené úseky aktuální kapitoly, pospojuje je za sebou a stáhne jeden souvislý soubor `<nazev-kapitoly>.mp3`.
+* Vygeneruje všechny dosud neuložené úseky aktuální kapitoly, pospojuje jejich **128 kbps CBR MP3** snímky za sebou a stáhne (nebo na iOS otevře přes systémový Share Sheet) jeden souvislý soubor `<nazev-kapitoly>.mp3`.
 * Na podporovaných prohlížečích zapisuje průběžně přímo na disk přes OPFS (`js/opfs-writer-worker.js`), takže nezatěžuje operační paměť (RAM) ani u dlouhých kapitol; pokud to prohlížeč nepodporuje, použije automaticky bezpečné spojení v paměti.
+
+> **Poznámka k destrukčním akcím:** Smazání knihy, promazání audio nebo modelové cache, smazání hlasového profilu i obnovení výchozích presetů vždy vyžadují potvrzení v dialogu. Mazání modelu z cache navíc není povoleno během aktivního přehrávání, exportu nebo načítání modelu.
 
 ---
 
@@ -133,7 +136,7 @@ Otevřete kliknutím na pilulku **`WebGPU: ...`** v horní liště.
 |---|---|---|---|
 | **Režim syntézy řeči** | `webgpu` / `remote` | `webgpu` | **WebGPU:** 100 % lokálně v prohlížeči.<br>**Vzdálený / LAN server:** posílá požadavky na vlastní spuštěný server ZONOS3-Mini (pro starší telefony bez WebGPU). |
 | **Zdroj vah WebGPU modelu** | URL (HTTPS) | `https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/web/` | Adresa, ze které se při prvním spuštění stáhnou soubory modelu do diskové mezipaměti. Zobrazuje se v režimu WebGPU. |
-| **Adresa běžícího ZONOS3-Mini serveru** | URL (`http://` nebo `https://`) | `http://127.0.0.1:1919` | Adresa vašeho lokálního / LAN / Tailscale serveru (zobrazuje se jen v režimu `remote`). |
+| **Adresa běžícího ZONOS3-Mini serveru** | URL (`http://` nebo `https://`) | `http://127.0.0.1:1919` | Adresa vašeho lokálního / LAN / Tailscale serveru (zobrazuje se jen v režimu `remote`). Při použití přes HTTPS na vzdálený `http://` server aplikace zobrazí upozornění na soukromí i Mixed Content blokování. |
 | **Počet bloků generovaných dopředu (lookahead)** | `1` – `30` | `4` | Kolik následujících úseků se má během poslechu generovat dopředu na pozadí do mezipaměti. Vyšší hodnota dává větší rezervu proti zásekům, ale déle zatěžuje čip zařízení. |
 | **Pauza mezi generováním bloků do cache (s)** | `0` – `10` (krok `0,5`) | `0` | Krátký odpočinek (*cooldown*) mezi dokončením jednoho bloku na pozadí a zahájením dalšího. Hodnota **`2–6 s`** na mobilu výrazně snižuje zahřívání telefonu a šetří baterii. Právě přehrávaný úsek se generuje hned bez čekání. |
 | **Limit diskové MP3 audio cache (MB)** | `200` – `10240` (`200 MB – 10 GB`) | `1024` (`1 GB`) | Maximální velikost uložených vygenerovaných MP3 úseků v IndexedDB (`audio_cache`). Při překročení se nejstarší bloky mimo aktuální kapitolu automaticky mažou (LRU). |

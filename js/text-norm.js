@@ -512,17 +512,96 @@ function isDisjointLinearQuantifiedGroup(innerBody, caseSensitive) {
   return false;
 }
 
+function isEnTextNormLocale() {
+  if (typeof document === 'undefined') return false;
+  return String(document.documentElement?.lang || 'cs').trim().toLowerCase().startsWith('en');
+}
+
+function tnMsg(cs, en) {
+  return isEnTextNormLocale() ? en : cs;
+}
+
+function splitTopLevelAlternation(body) {
+  const branches = [];
+  let start = 0;
+  let depth = 0;
+  let inClass = false;
+  let hasTopPipe = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '\\' && i + 1 < body.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '[' && !inClass) {
+      inClass = true;
+    } else if (ch === ']' && inClass) {
+      inClass = false;
+    } else if (!inClass) {
+      if (ch === '(') depth += 1;
+      else if (ch === ')' && depth > 0) depth -= 1;
+      else if (ch === '|' && depth === 0) {
+        hasTopPipe = true;
+        branches.push(body.slice(start, i));
+        start = i + 1;
+      }
+    }
+  }
+  if (!hasTopPipe) return null;
+  branches.push(body.slice(start));
+  return branches;
+}
+
+function isDisjointLiteralAlternation(branches, caseSensitive) {
+  const firstChars = new Set();
+  for (const br of branches) {
+    if (!br) return false;
+    let firstChar = null;
+    for (let i = 0; i < br.length; i++) {
+      const ch = br[i];
+      if (ch === '\\') {
+        if (i + 1 >= br.length) return false;
+        const next = br[i + 1];
+        // Reject character class escapes like \w, \d, \s, \p{...}, \b, \1..9
+        if ('wWdDsSpPbB0123456789k'.includes(next)) return false;
+        if (firstChar === null) firstChar = next;
+        i += 1;
+        continue;
+      }
+      if ('+*?{.[()|^$'.includes(ch)) return false;
+      if (firstChar === null) firstChar = ch;
+    }
+    if (firstChar === null) return false;
+    const key = caseSensitive ? firstChar : firstChar.toLowerCase();
+    if (firstChars.has(key)) return false;
+    firstChars.add(key);
+  }
+  return true;
+}
+
 export function validateSafeRegexPattern(pattern, caseSensitive = false) {
   const src = String(pattern || '');
   if (!src.trim()) {
-    throw new Error('Regulární výraz nesmí být prázdný.');
+    throw new Error(
+      tnMsg('Regulární výraz nesmí být prázdný.', 'Regular expression cannot be empty.')
+    );
   }
   if (src.length > MAX_REGEX_PATTERN_LENGTH) {
-    throw new Error(`Regulární výraz je příliš dlouhý (max ${MAX_REGEX_PATTERN_LENGTH} znaků).`);
+    throw new Error(
+      tnMsg(
+        `Regulární výraz je příliš dlouhý (max ${MAX_REGEX_PATTERN_LENGTH} znaků).`,
+        `Regular expression is too long (max ${MAX_REGEX_PATTERN_LENGTH} characters).`
+      )
+    );
   }
   new RegExp(src, caseSensitive ? 'gu' : 'giu');
   if (/(?<!\\)(?:[+*]|\{\d+,\d*\})\s*(?:[+*]|\{\d+,)/.test(src)) {
-    throw new Error(`Regulární výraz "${src}" obsahuje nebezpečné vnořené kvantifikátory.`);
+    throw new Error(
+      tnMsg(
+        `Regulární výraz "${src}" obsahuje nebezpečné vnořené kvantifikátory.`,
+        `Regular expression "${src}" contains unsafe nested quantifiers.`
+      )
+    );
   }
   const stack = [];
   let inClass = false;
@@ -544,6 +623,15 @@ export function validateSafeRegexPattern(pattern, caseSensitive = false) {
         const rest = src.slice(i + 1);
         if (/^(?:[+*]|\{\d+,)/.test(rest)) {
           const inner = src.slice(start + 1, i).replace(/^\?[a-zA-Z-]*:/, '');
+          const branches = splitTopLevelAlternation(inner);
+          if (branches && !isDisjointLiteralAlternation(branches, caseSensitive)) {
+            throw new Error(
+              tnMsg(
+                `Regulární výraz "${src}" obsahuje překrývající se alternaci pod kvantifikátorem (riziko ReDoS).`,
+                `Regular expression "${src}" contains overlapping alternation under a quantifier (ReDoS risk).`
+              )
+            );
+          }
           let hasInnerQuant = false;
           let innerCls = false;
           for (let j = 0; j < inner.length; j++) {
@@ -562,13 +650,59 @@ export function validateSafeRegexPattern(pattern, caseSensitive = false) {
             }
           }
           if (hasInnerQuant && !isDisjointLinearQuantifiedGroup(inner, caseSensitive)) {
-            throw new Error(`Regulární výraz "${src}" obsahuje vnořené kvantifikátory (riziko ReDoS).`);
+            throw new Error(
+              tnMsg(
+                `Regulární výraz "${src}" obsahuje vnořené kvantifikátory (riziko ReDoS).`,
+                `Regular expression "${src}" contains nested quantifiers (ReDoS risk).`
+              )
+            );
           }
         }
       }
     }
   }
   return src;
+}
+
+const _compiledDictRegexCache = new Map();
+const MAX_DICT_REGEX_CACHE = 1000;
+
+function getCompiledDictionaryRegex(entry) {
+  const matchType = entry.match_type || 'word';
+  const caseSensitive = Boolean(entry.case_sensitive);
+  const pat =
+    matchType === 'regex' &&
+    entry.id === 'dict-default-allcaps-lower' &&
+    LEGACY_ALLCAPS_PATTERNS.has(entry.pattern)
+      ? DEFAULT_LINEAR_ALLCAPS_PATTERN
+      : entry.pattern;
+  const cacheKey = `${matchType}\0${caseSensitive ? 1 : 0}\0${pat}`;
+  const cached = _compiledDictRegexCache.get(cacheKey);
+  if (cached) {
+    cached.lastIndex = 0;
+    return cached;
+  }
+  const flags = caseSensitive ? 'gu' : 'giu';
+  let rx;
+  if (matchType === 'regex') {
+    validateSafeRegexPattern(pat, caseSensitive);
+    rx = new RegExp(pat, flags);
+  } else if (matchType === 'phrase') {
+    rx = new RegExp(escapeRegExp(pat), flags);
+  } else if (matchType === 'prefix') {
+    const escaped = escapeRegExp(pat);
+    const prefixBoundary = /^[\p{L}\p{N}_]/u.test(pat) ? '(?<![\\p{L}\\p{N}_])' : '';
+    rx = new RegExp(`${prefixBoundary}${escaped}`, flags);
+  } else {
+    // Unicode word boundary (letters/digits)
+    const escaped = escapeRegExp(pat);
+    rx = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, flags);
+  }
+  if (_compiledDictRegexCache.size >= MAX_DICT_REGEX_CACHE) {
+    _compiledDictRegexCache.clear();
+  }
+  _compiledDictRegexCache.set(cacheKey, rx);
+  return rx;
 }
 
 export function applyCustomDictionary(text, entries, language, stage) {
@@ -582,27 +716,9 @@ export function applyCustomDictionary(text, entries, language, stage) {
     const entryLang = (entry.language || '*').trim();
     if (entryLang !== '*' && resolveZonosLanguage(entryLang) !== normLang) continue;
 
-    const flags = entry.case_sensitive ? 'gu' : 'giu';
     try {
-      let rx;
-      if (entry.match_type === 'regex') {
-        const pat =
-          entry.id === 'dict-default-allcaps-lower' && LEGACY_ALLCAPS_PATTERNS.has(entry.pattern)
-            ? DEFAULT_LINEAR_ALLCAPS_PATTERN
-            : entry.pattern;
-        validateSafeRegexPattern(pat, Boolean(entry.case_sensitive));
-        rx = new RegExp(pat, flags);
-      } else if (entry.match_type === 'phrase') {
-        rx = new RegExp(escapeRegExp(entry.pattern), flags);
-      } else if (entry.match_type === 'prefix') {
-        const escaped = escapeRegExp(entry.pattern);
-        const prefixBoundary = /^[\p{L}\p{N}_]/u.test(entry.pattern) ? '(?<![\\p{L}\\p{N}_])' : '';
-        rx = new RegExp(`${prefixBoundary}${escaped}`, flags);
-      } else {
-        // Unicode word boundary (letters/digits)
-        const escaped = escapeRegExp(entry.pattern);
-        rx = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, flags);
-      }
+      const rx = getCompiledDictionaryRegex(entry);
+      rx.lastIndex = 0;
       const rawRepl = entry.replacement ?? '';
       const preserveCase = entry.match_type === 'prefix' && !entry.case_sensitive;
       if (rawRepl.includes('{{') || rawRepl.includes('\\L')) {

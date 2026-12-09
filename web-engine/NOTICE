@@ -80,3 +80,13 @@ text of each third-party license is reproduced in the third_party/licenses/ dire
    transcript tokens and character error rate of speech editing) are copied
    from z_speech_alignment/textmatch.py.
 ================================================================================
+8. Local modifications in epub-transformer (web-engine/engine.js & worker.js)
+   - web-engine/engine.js exports `extractVoiceIsolated` (alongside upstream
+     `decodeTo44k`, `engine`, `localFetch`) to extract speaker embeddings /
+     reference codes in an isolated Web Worker & GPUDevice context so VRAM is
+     immediately released.
+   - web-engine/worker.js adds `extract-voice` / `handleExtractVoice` and
+     WebGPU `pushErrorScope`/`popErrorScope` OOM guards (`destroySpkEncoder`,
+     `destroyRefEncoder`).
+   Preserve these extensions when updating the upstream Zyphra web-engine bundle.
+================================================================================

@@ -54,7 +54,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.11';
+const APP_VERSION = '1.12';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -590,6 +590,91 @@ function formatBytes(bytes) {
   const mb = bytes / (1024 * 1024);
   if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
   return `${mb.toFixed(0)} MB`;
+}
+
+function isIOSLike() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+async function confirmAction({ title = '', message = '', confirmLabel = '', danger = true } = {}) {
+  const dlg = $('#dialog-confirm');
+  if (dlg && dlg.dataset?.confirmDialog === 'true' && typeof dlg.showModal === 'function') {
+    if (dlg.open) return false;
+    const titleEl = $('#confirm-dialog-title');
+    const msgEl = $('#confirm-dialog-message');
+    const okBtn = $('#btn-confirm-ok');
+    const cancelBtn = $('#btn-confirm-cancel');
+    const closeBtn = $('#btn-close-dialog-confirm');
+    if (titleEl) titleEl.textContent = title || t('confirm.defaultTitle');
+    if (msgEl) msgEl.textContent = message;
+    if (okBtn) {
+      okBtn.textContent = confirmLabel || t('confirm.okBtn');
+      okBtn.classList.toggle('danger', Boolean(danger));
+      okBtn.classList.toggle('primary', !danger);
+    }
+    if (cancelBtn) cancelBtn.textContent = t('confirm.cancelBtn');
+    return new Promise((resolve) => {
+      const cleanup = () => {
+        dlg.removeEventListener('close', onClose);
+        dlg.removeEventListener('click', onBackdropClick);
+        okBtn?.removeEventListener('click', onOk);
+        cancelBtn?.removeEventListener('click', onCancel);
+        closeBtn?.removeEventListener('click', onCancel);
+      };
+      const onClose = () => {
+        const confirmed = dlg.returnValue === 'confirm';
+        cleanup();
+        resolve(confirmed);
+      };
+      const onOk = () => dlg.close('confirm');
+      const onCancel = () => dlg.close('cancel');
+      const onBackdropClick = (e) => {
+        if (e.target === dlg) dlg.close('cancel');
+      };
+      dlg.returnValue = '';
+      dlg.addEventListener('close', onClose);
+      dlg.addEventListener('click', onBackdropClick);
+      okBtn?.addEventListener('click', onOk);
+      cancelBtn?.addEventListener('click', onCancel);
+      closeBtn?.addEventListener('click', onCancel);
+      try {
+        dlg.showModal();
+      } catch {
+        cleanup();
+        resolve(true);
+      }
+    });
+  }
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    return Boolean(window.confirm(message || title));
+  }
+  if (typeof confirm === 'function') {
+    return Boolean(confirm(message || title));
+  }
+  return true;
+}
+
+function updateRemotePrivacyBanner() {
+  const banner = $('#remote-privacy-banner');
+  if (!banner) return;
+  const rawUrl = ($('#input-remote-url')?.value || zonos.remoteUrl || '').trim();
+  let isMixedHttp = false;
+  if (typeof location !== 'undefined' && location.protocol === 'https:' && rawUrl) {
+    try {
+      const parsed = new URL(rawUrl, location.href);
+      const host = String(parsed.hostname || '').toLowerCase();
+      const isLocalhost = host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+      if (parsed.protocol === 'http:' && !isLocalhost) {
+        isMixedHttp = true;
+      }
+    } catch {
+      /* ignore incomplete URL while editing */
+    }
+  }
+  banner.className = isMixedHttp ? 'info-banner warn' : 'info-banner';
+  banner.textContent = isMixedHttp ? t('model.remoteMixedContentWarn') : t('model.remotePrivacyNotice');
 }
 
 function getActiveProfile() {
@@ -1195,7 +1280,10 @@ function updateModelHeaderBadge(hasCached = false) {
 }
 
 // ------------------------------------------------------------------ Book Rendering & Chunk Mapping
-async function openParsedBook(bookObj, { saveToDb = false, epubBuffer = null, initialChapter = 0, initialChunk = 0 } = {}) {
+async function openParsedBook(
+  bookObj,
+  { saveToDb = false, epubBuffer = null, initialChapter = 0, initialChunk = 0, addedAt = null } = {}
+) {
   abortActiveChapterExport();
   chapterNavSeq += 1;
   pendingChapterNavAutoPlay = false;
@@ -1207,7 +1295,7 @@ async function openParsedBook(bookObj, { saveToDb = false, epubBuffer = null, in
   state.activeChunkIndex = Math.max(0, initialChunk);
 
   if (saveToDb && epubBuffer) {
-    await saveBookRecord({
+    const bookRecordPayload = {
       id: bookObj.id,
       title: bookObj.title,
       author: bookObj.author,
@@ -1218,9 +1306,33 @@ async function openParsedBook(bookObj, { saveToDb = false, epubBuffer = null, in
       currentChapter: state.chapterIndex,
       currentChunk: state.activeChunkIndex,
       epubBytes: epubBuffer,
-    });
+      ...(addedAt ? { addedAt } : {}),
+    };
+    try {
+      await saveBookRecord(bookRecordPayload);
+    } catch (err) {
+      let savedAfterPrune = false;
+      if (err?.name === 'QuotaExceededError') {
+        const limitBytes = player?.audioCacheMaxBytes || audioCacheMbToBytes(AUDIO_CACHE_DEFAULT_MB);
+        await pruneAudioCache({
+          maxBytes: Math.floor(limitBytes / 2),
+          targetFreeBytes: Math.max((epubBuffer?.byteLength || 0) * 2, 16 * 1024 * 1024),
+          protectBookId: bookObj.id,
+        }).catch(() => {});
+        try {
+          await saveBookRecord(bookRecordPayload);
+          savedAfterPrune = true;
+        } catch (retryErr) {
+          err = retryErr;
+        }
+      }
+      if (!savedAfterPrune) {
+        console.warn('Uložení knihy do IndexedDB selhalo:', err);
+        toast(t('epub.saveWarning', { msg: err?.message || String(err) }), 'error');
+      }
+    }
   }
-  await setSetting('lastBookId', bookObj.id);
+  await setSetting('lastBookId', bookObj.id).catch(() => {});
 
   $('#book-header-title').textContent = bookObj.title;
   $('#empty-reader-state').hidden = true;
@@ -1236,7 +1348,7 @@ function renderToc() {
   if (!book) return;
   $('#toc-book-title').textContent = book.title;
   $('#toc-book-author').textContent = t('toc.authorMeta', {
-    author: book.author,
+    author: book.author || t('book.unknownAuthor'),
     count: book.chapters.length,
   });
   const coverImg = $('#toc-book-cover');
@@ -1260,7 +1372,12 @@ function renderToc() {
     btn.querySelector('.toc-words').textContent = t('toc.wordCount', { count: ch.wordCount });
     btn.addEventListener('click', async () => {
       $('#toc-drawer').classList.remove('open');
-      await navigateToChapter(idx);
+      try {
+        await navigateToChapter(idx);
+      } catch (err) {
+        console.error(err);
+        toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+      }
     });
     li.appendChild(btn);
     list.appendChild(li);
@@ -1833,9 +1950,16 @@ function renderDictionaryList() {
     chk.type = 'checkbox';
     chk.checked = Boolean(entry.enabled);
     chk.addEventListener('change', async () => {
-      entry.enabled = chk.checked;
-      await saveDictionaryEntry(entry);
-      await applyDictionaryChange();
+      const nextEnabled = chk.checked;
+      try {
+        entry.enabled = nextEnabled;
+        await saveDictionaryEntry(entry);
+        await applyDictionaryChange();
+      } catch (err) {
+        entry.enabled = !nextEnabled;
+        chk.checked = !nextEnabled;
+        toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+      }
     });
 
     const txt = document.createElement('span');
@@ -1848,10 +1972,14 @@ function renderDictionaryList() {
     del.textContent = '✕';
     del.title = t('profiles.dictDeleteTitle');
     del.addEventListener('click', async () => {
-      await deleteDictionaryEntry(entry.id);
-      state.dictionary = await loadDictionaryWithPresets();
-      renderDictionaryList();
-      await applyDictionaryChange();
+      try {
+        await deleteDictionaryEntry(entry.id);
+        state.dictionary = await loadDictionaryWithPresets();
+        renderDictionaryList();
+        await applyDictionaryChange();
+      } catch (err) {
+        toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+      }
     });
 
     row.append(chk, txt, del);
@@ -1913,69 +2041,93 @@ async function renderLibraryModal() {
     `;
     card.querySelector('strong').textContent = b.title;
     card.querySelector('span').textContent = t('library.cardMeta', {
-      author: b.author,
+      author: b.author || t('book.unknownAuthor'),
       chapter: (b.currentChapter ?? 0) + 1,
       totalChapters: b.chapterCount,
       words: b.totalWords,
     });
-    card.querySelector('.btn-open').textContent = t('library.openBtn');
-    card.querySelector('.btn-del').textContent = t('library.deleteBtn');
+    const openBtn = card.querySelector('.btn-open');
+    const delBtn = card.querySelector('.btn-del');
+    openBtn.textContent = t('library.openBtn');
+    delBtn.textContent = t('library.deleteBtn');
 
-    card.querySelector('.btn-open').addEventListener('click', async () => {
-      const rec = await getBookRecord(b.id);
-      if (!rec?.epubBytes) {
-        toast(t('library.bookMissing'), 'error');
-        return;
+    openBtn.addEventListener('click', async () => {
+      openBtn.disabled = true;
+      try {
+        const rec = await getBookRecord(b.id);
+        if (!rec?.epubBytes) {
+          toast(t('library.bookMissing'), 'error');
+          return;
+        }
+        const parsed = await parseEpubBuffer(rec.epubBytes, rec.title);
+        parsed.id = rec.id;
+        $('#dialog-library').close();
+        await openParsedBook(parsed, {
+          saveToDb: false,
+          initialChapter: rec.currentChapter || 0,
+          initialChunk: rec.currentChunk || 0,
+        });
+      } catch (err) {
+        console.error(err);
+        toast(err?.message || t('epub.loadFailed'), 'error');
+      } finally {
+        openBtn.disabled = false;
       }
-      const parsed = await parseEpubBuffer(rec.epubBytes, rec.title);
-      parsed.id = rec.id;
-      $('#dialog-library').close();
-      await openParsedBook(parsed, {
-        saveToDb: false,
-        initialChapter: rec.currentChapter || 0,
-        initialChunk: rec.currentChunk || 0,
-      });
     });
 
-    card.querySelector('.btn-del').addEventListener('click', async () => {
-      const wasOpenBook = state.book?.id === b.id;
-      if (wasOpenBook) {
-        abortActiveChapterExport();
-        chapterNavSeq += 1;
-        pendingChapterNavAutoPlay = false;
-        if (player?.playing) player.pause();
-        player?.cancelPrebuffer?.();
-        player?.setContext?.({
-          book: null,
-          chapterIndex: 0,
-          chunks: [],
-          chunkIndex: 0,
-          profile: getActiveProfile(),
-        });
-      }
-      await deleteBookRecord(b.id);
-      if (wasOpenBook) {
-        state.book = null;
-        state.chunks = [];
-        state.blockToChunk = new Map();
-        state.chapterIndex = 0;
-        state.activeChunkIndex = 0;
-        await setSetting('lastBookId', null);
-        $('#chapter-blocks').textContent = '';
-        $('#toc-chapter-list').textContent = '';
-        const tocCover = $('#toc-book-cover');
-        if (tocCover) {
-          tocCover.removeAttribute('src');
-          tocCover.hidden = true;
+    delBtn.addEventListener('click', async () => {
+      const ok = await confirmAction({
+        title: t('library.confirmDeleteBookTitle'),
+        message: t('library.confirmDeleteBook', { title: b.title }),
+        confirmLabel: t('confirm.deleteBtn'),
+      });
+      if (!ok) return;
+      delBtn.disabled = true;
+      try {
+        const wasOpenBook = state.book?.id === b.id;
+        if (wasOpenBook) {
+          abortActiveChapterExport();
+          chapterNavSeq += 1;
+          pendingChapterNavAutoPlay = false;
+          if (player?.playing) player.pause();
+          player?.cancelPrebuffer?.();
+          player?.setContext?.({
+            book: null,
+            chapterIndex: 0,
+            chunks: [],
+            chunkIndex: 0,
+            profile: getActiveProfile(),
+          });
         }
-        $('#book-header-title').textContent = t('app.headerTitle');
-        $('#empty-reader-state').hidden = false;
-        $('#reader-article').hidden = true;
-        $('#player-bar').hidden = true;
-        await refreshChapterCacheBadge();
+        await deleteBookRecord(b.id);
+        if (wasOpenBook) {
+          state.book = null;
+          state.chunks = [];
+          state.blockToChunk = new Map();
+          state.chapterIndex = 0;
+          state.activeChunkIndex = 0;
+          await setSetting('lastBookId', null).catch(() => {});
+          $('#chapter-blocks').textContent = '';
+          $('#toc-chapter-list').textContent = '';
+          const tocCover = $('#toc-book-cover');
+          if (tocCover) {
+            tocCover.removeAttribute('src');
+            tocCover.hidden = true;
+          }
+          $('#book-header-title').textContent = t('app.headerTitle');
+          $('#empty-reader-state').hidden = false;
+          $('#reader-article').hidden = true;
+          $('#player-bar').hidden = true;
+          await refreshChapterCacheBadge();
+        }
+        await renderLibraryModal();
+        toast(t('library.bookDeleted'));
+      } catch (err) {
+        console.error(err);
+        toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+      } finally {
+        delBtn.disabled = false;
       }
-      await renderLibraryModal();
-      toast(t('library.bookDeleted'));
     });
 
     list.appendChild(card);
@@ -2497,6 +2649,7 @@ async function handleEpubFile(file) {
       epubBuffer: buf,
       initialChapter: existing?.currentChapter || 0,
       initialChunk: existing?.currentChunk || 0,
+      addedAt: existing?.addedAt || null,
     });
     toast(t('epub.loaded', { title: parsed.title, chapters: parsed.chapters.length }), 'ok');
   } catch (err) {
@@ -2573,6 +2726,7 @@ async function applyUiLanguage(langCode, { persist = true, refreshStats = true }
   if (refreshStats) {
     await refreshModelModalStats();
   }
+  updateRemotePrivacyBanner();
   if (persist) {
     await setSetting('uiLang', locale);
   }
@@ -2615,6 +2769,7 @@ async function init() {
   $('#input-remote-url').value = savedRemoteUrl;
   $('#model-webgpu-panel').hidden = savedMode !== 'webgpu';
   $('#model-remote-panel').hidden = savedMode !== 'remote';
+  updateRemotePrivacyBanner();
 
   // Load profiles & dictionary
   state.profiles = await loadProfilesWithPresets();
@@ -2790,12 +2945,20 @@ async function init() {
     const targetChunk = state.blockToChunk?.has(bIdx)
       ? state.blockToChunk.get(bIdx)
       : resolveChunkIndexForBlock(state.chunks, 0, bIdx);
-    await player.play(targetChunk);
+    try {
+      await player.play(targetChunk);
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   // ---- Top Bar & Reader Controls ----
   $('#select-ui-lang').addEventListener('change', async (e) => {
-    await applyUiLanguage(e.target.value, { persist: true, refreshStats: true });
+    try {
+      await applyUiLanguage(e.target.value, { persist: true, refreshStats: true });
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
   $('#btn-toggle-toc').addEventListener('click', () => $('#toc-drawer').classList.toggle('open'));
   $('#btn-close-toc').addEventListener('click', () => $('#toc-drawer').classList.remove('open'));
@@ -2840,12 +3003,20 @@ async function init() {
 
   $('#btn-prev-chapter').addEventListener('click', async () => {
     if (!state.book || state.chapterIndex <= 0) return;
-    await navigateToChapter(state.chapterIndex - 1);
+    try {
+      await navigateToChapter(state.chapterIndex - 1);
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   $('#btn-next-chapter').addEventListener('click', async () => {
     if (!state.book || state.chapterIndex >= state.book.chapters.length - 1) return;
-    await navigateToChapter(state.chapterIndex + 1);
+    try {
+      await navigateToChapter(state.chapterIndex + 1);
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   // ---- Player Bar ----
@@ -2853,31 +3024,47 @@ async function init() {
     chapterNavSeq += 1;
     pendingChapterNavAutoPlay = false;
     player.unlockAudioFromGesture();
-    if (player.playing) {
-      player.pause();
-    } else {
-      await player.play();
+    try {
+      if (player.playing) {
+        player.pause();
+      } else {
+        await player.play();
+      }
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
     }
   });
-  $('#btn-prev-chunk').addEventListener('click', () => player.prevChunk());
-  $('#btn-next-chunk').addEventListener('click', () => player.nextChunk());
+  $('#btn-prev-chunk').addEventListener('click', () => {
+    Promise.resolve(player.prevChunk()).catch((err) =>
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error')
+    );
+  });
+  $('#btn-next-chunk').addEventListener('click', () => {
+    Promise.resolve(player.nextChunk()).catch((err) =>
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error')
+    );
+  });
 
   $('#select-profile-quick').addEventListener('change', async (e) => {
-    const newId = e.target.value;
-    lastShownWarningKey = '';
-    cancelPendingPrecompute();
-    editingProfileDraft = null;
-    state.activeProfileId = newId;
-    state.editingProfileId = newId;
-    await setSetting('activeProfileId', newId);
-    renderProfileSelectors();
-    loadProfileIntoForm(getActiveProfile());
-    if (state.book) {
-      const wasPlaying = player.playing;
-      const preserveBlockIndex = getActiveChunkFirstBlockIndex();
-      if (wasPlaying) player.pause();
-      await renderActiveChapter({ startChunkIndex: state.activeChunkIndex, preserveBlockIndex });
-      if (wasPlaying) await player.play(state.activeChunkIndex);
+    try {
+      const newId = e.target.value;
+      lastShownWarningKey = '';
+      cancelPendingPrecompute();
+      editingProfileDraft = null;
+      state.activeProfileId = newId;
+      state.editingProfileId = newId;
+      await setSetting('activeProfileId', newId);
+      renderProfileSelectors();
+      loadProfileIntoForm(getActiveProfile());
+      if (state.book) {
+        const wasPlaying = player.playing;
+        const preserveBlockIndex = getActiveChunkFirstBlockIndex();
+        if (wasPlaying) player.pause();
+        await renderActiveChapter({ startChunkIndex: state.activeChunkIndex, preserveBlockIndex });
+        if (wasPlaying) await player.play(state.activeChunkIndex);
+      }
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
     }
   });
 
@@ -2955,7 +3142,9 @@ async function init() {
     const snapChapterIndex = state.chapterIndex;
     const snapChunksRef = state.chunks;
     const snapProfileSig = computeProfileSignature(getActiveProfile() || {});
-    const snapChapterTitle = snapBook.chapters[snapChapterIndex]?.title || `Kapitola ${snapChapterIndex + 1}`;
+    const snapChapterTitle =
+      snapBook.chapters[snapChapterIndex]?.title ||
+      t('reader.chapterFallback', { num: snapChapterIndex + 1 });
     const exportCtrl = typeof AbortController === 'function' ? new AbortController() : null;
     activeExportAbortCtrl = exportCtrl;
     try {
@@ -2981,16 +3170,45 @@ async function init() {
         },
       });
       activeExportCleanup = cleanup;
-      const url = URL.createObjectURL(file);
-      activeExportUrl = url;
-      const a = document.createElement('a');
-      const chTitle = snapChapterTitle.replace(/[^\p{L}\p{N}_-]+/gu, '_');
-      a.href = url;
-      a.download = `${String(snapChapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
-      a.click();
-      activeExportCleanupTimer = setTimeout(() => {
-        releaseActiveExport();
-      }, 60_000);
+      const chTitle = snapChapterTitle.replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '') || 'chapter';
+      const downloadFilename = `${String(snapChapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
+
+      let sharedViaOs = false;
+      if (
+        isIOSLike() &&
+        typeof navigator?.share === 'function' &&
+        typeof navigator?.canShare === 'function' &&
+        typeof File === 'function'
+      ) {
+        try {
+          const shareFile = new File([file], downloadFilename, { type: 'audio/mpeg' });
+          if (navigator.canShare({ files: [shareFile] })) {
+            await navigator.share({ files: [shareFile], title: downloadFilename });
+            sharedViaOs = true;
+          }
+        } catch (shareErr) {
+          if (shareErr?.name === 'AbortError') {
+            await releaseActiveExport();
+            await refreshChapterCacheBadge();
+            return;
+          }
+        }
+      }
+
+      if (!sharedViaOs) {
+        const url = URL.createObjectURL(file);
+        activeExportUrl = url;
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = downloadFilename;
+        a.click();
+        activeExportCleanupTimer = setTimeout(() => {
+          releaseActiveExport();
+        }, 15 * 60_000);
+        activeExportCleanupTimer?.unref?.();
+      } else {
+        await releaseActiveExport();
+      }
       await refreshChapterCacheBadge();
       toast(t('player.exportMp3Success'), 'ok');
     } catch (err) {
@@ -3012,7 +3230,12 @@ async function init() {
 
   const bindDialog = (dlg, openBtn, closeBtn, onOpen) => {
     openBtn?.addEventListener('click', async () => {
-      if (onOpen) await onOpen();
+      try {
+        if (onOpen) await onOpen();
+      } catch (err) {
+        console.error(err);
+        toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+      }
       if (!dlg.open) dlg.showModal();
     });
     closeBtn?.addEventListener('click', () => dlg.close());
@@ -3094,10 +3317,18 @@ async function init() {
     if (mode !== 'webgpu') {
       $('#model-progress-wrap').hidden = true;
     }
+    updateRemotePrivacyBanner();
     zonos.configure({ mode });
-    await setSetting('zonosMode', mode);
-    await refreshModelModalStats();
+    try {
+      await setSetting('zonosMode', mode);
+      await refreshModelModalStats();
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
+
+  $('#input-remote-url').addEventListener('input', updateRemotePrivacyBanner);
+  $('#input-remote-url').addEventListener('change', updateRemotePrivacyBanner);
 
   $('#btn-init-model').addEventListener('click', async () => {
     const mode = $('#model-mode-select').value;
@@ -3106,16 +3337,17 @@ async function init() {
     if (mode !== 'webgpu') {
       $('#model-progress-wrap').hidden = true;
     }
+    updateRemotePrivacyBanner();
     zonos.configure({ mode, modelsUrl, remoteUrl });
-    await setSetting('zonosMode', mode);
-    await setSetting('modelsUrl', modelsUrl);
-    await setSetting('remoteUrl', remoteUrl);
-
     const clickSeq = ++modelInitClickSeq;
     const btn = $('#btn-init-model');
     btn.disabled = true;
     startTime = 0;
     try {
+      await setSetting('zonosMode', mode).catch(() => {});
+      await setSetting('modelsUrl', modelsUrl).catch(() => {});
+      await setSetting('remoteUrl', remoteUrl).catch(() => {});
+      if (clickSeq !== modelInitClickSeq) return;
       await zonos.init();
       if (clickSeq !== modelInitClickSeq) return;
       invalidateModelDiskCacheMemo();
@@ -3133,20 +3365,44 @@ async function init() {
   });
 
   $('#btn-clear-model-cache').addEventListener('click', async () => {
-    const removed = await clearModelDiskCache();
-    await refreshModelModalStats();
-    toast(removed ? t('model.cacheCleared') : t('model.cacheAlreadyEmpty'));
+    if (
+      zonos.loading ||
+      player?.playing ||
+      player?.synthesizing ||
+      player?.prebufferingChapter ||
+      state.precomputing ||
+      state.exporting
+    ) {
+      toast(t('model.clearCacheBusy'), 'error');
+      return;
+    }
+    const ok = await confirmAction({
+      title: t('model.confirmClearCacheTitle'),
+      message: t('model.confirmClearCache'),
+      confirmLabel: t('confirm.deleteBtn'),
+    });
+    if (!ok) return;
+    try {
+      const removed = await clearModelDiskCache();
+      if (zonos.mode === 'webgpu' && zonos.ready) {
+        zonos.disposeWebGpu();
+      }
+      await refreshModelModalStats({ forceRefresh: true });
+      toast(removed ? t('model.cacheCleared') : t('model.cacheAlreadyEmpty'));
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   $('#input-lookahead').addEventListener('change', async (e) => {
     const val = Math.max(1, Math.min(30, Number(e.target.value) || 4));
     player.lookaheadCount = val;
-    await setSetting('lookaheadCount', val);
+    await setSetting('lookaheadCount', val).catch(() => {});
   });
 
   $('#chk-wake-lock').addEventListener('change', async (e) => {
     player.keepScreenAwake = e.target.checked;
-    await setSetting('keepScreenAwake', player.keepScreenAwake);
+    await setSetting('keepScreenAwake', player.keepScreenAwake).catch(() => {});
   });
 
   $('#input-synth-cooldown').addEventListener('change', async (e) => {
@@ -3154,7 +3410,7 @@ async function init() {
     const sec = Number.isFinite(raw) ? Math.max(0, Math.min(10, raw)) : 0;
     e.target.value = String(sec);
     player.synthCooldownMs = Math.round(sec * 1000);
-    await setSetting('synthCooldownSec', sec);
+    await setSetting('synthCooldownSec', sec).catch(() => {});
   });
 
   $('#input-audio-cache-mb').addEventListener('input', (e) => {
@@ -3169,25 +3425,29 @@ async function init() {
     e.target.value = String(mb);
     player.audioCacheMaxBytes = audioCacheMbToBytes(mb);
     updateAudioCacheLimitPill(mb);
-    await setSetting('audioCacheMaxMb', mb);
-    const pruneRes = await pruneAudioCache({
-      maxBytes: player.audioCacheMaxBytes,
-      protectBookId: state.book?.id ?? null,
-      protectChapterIndex: state.chapterIndex ?? null,
-    }).catch(() => ({ freedBytes: 0 }));
-    await refreshAudioCacheClearButtonLabel();
-    await refreshChapterCacheBadge();
-    const limitLabel = formatBytes(player.audioCacheMaxBytes);
-    if (pruneRes?.freedBytes > 0) {
-      toast(
-        t('model.audioCacheLimitPruned', {
-          limit: limitLabel,
-          freed: formatBytes(pruneRes.freedBytes),
-        }),
-        'ok'
-      );
-    } else {
-      toast(t('model.audioCacheLimitSaved', { limit: limitLabel }), 'ok');
+    try {
+      await setSetting('audioCacheMaxMb', mb);
+      const pruneRes = await pruneAudioCache({
+        maxBytes: player.audioCacheMaxBytes,
+        protectBookId: state.book?.id ?? null,
+        protectChapterIndex: state.chapterIndex ?? null,
+      }).catch(() => ({ freedBytes: 0 }));
+      await refreshAudioCacheClearButtonLabel();
+      await refreshChapterCacheBadge();
+      const limitLabel = formatBytes(player.audioCacheMaxBytes);
+      if (pruneRes?.freedBytes > 0) {
+        toast(
+          t('model.audioCacheLimitPruned', {
+            limit: limitLabel,
+            freed: formatBytes(pruneRes.freedBytes),
+          }),
+          'ok'
+        );
+      } else {
+        toast(t('model.audioCacheLimitSaved', { limit: limitLabel }), 'ok');
+      }
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
     }
   });
 
@@ -3316,43 +3576,46 @@ async function init() {
       e.target.value = '';
       return;
     }
-    const baseProf = getFormEditingProfile();
-    if (!baseProf) return;
-    const rawBuf = await file.arrayBuffer();
-    if (!$('#dialog-profiles')?.open) {
+    try {
+      const baseProf = getFormEditingProfile();
+      if (!baseProf) return;
+      const rawBuf = await file.arrayBuffer();
+      if (!$('#dialog-profiles')?.open) {
+        return;
+      }
+      const latestBase = getFormEditingProfile();
+      if (!latestBase) {
+        return;
+      }
+      const prof = collectProfileFromForm(latestBase);
+      const b64 = arrayBufferToBase64(rawBuf);
+      prof.reference_audio_base64 = b64;
+      prof.reference_audio_filename = file.name;
+      delete prof.speaker_embedding_base64;
+      delete prof.speaker_embedding_name;
+      delete prof.speaker_reference_codes;
+      delete prof.speaker_reference_frames;
+      prof.speaker_mode = 'clone';
+      editingProfileDraft = prof;
+      lastShownWarningKey = '';
+      $('#pf-speaker-mode').value = 'clone';
+      if (
+        !state.cloningCaps.allowReference &&
+        (prof.conditioning_mode === 'reference' || $('#pf-cond-mode').value === 'reference')
+      ) {
+        prof.conditioning_mode = state.cloningCaps.allowEmbedding ? 'embedding' : 'auto';
+        $('#pf-cond-mode').value = prof.conditioning_mode;
+      }
+      applyCloningCapabilitiesToUi(state.cloningCaps, prof);
+      $('#pf-ref-status').textContent = t('profiles.refUploadedShort', { filename: file.name });
+      toast(t('profiles.refUploadedToast', { filename: file.name }), 'ok');
+      if (state.cloningCaps.allowEmbedding) {
+        await runVoicePrecompute(prof, 'embedding', { auto: true });
+      }
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
       e.target.value = '';
-      return;
-    }
-    const latestBase = getFormEditingProfile();
-    if (!latestBase) {
-      e.target.value = '';
-      return;
-    }
-    const prof = collectProfileFromForm(latestBase);
-    const b64 = arrayBufferToBase64(rawBuf);
-    prof.reference_audio_base64 = b64;
-    prof.reference_audio_filename = file.name;
-    delete prof.speaker_embedding_base64;
-    delete prof.speaker_embedding_name;
-    delete prof.speaker_reference_codes;
-    delete prof.speaker_reference_frames;
-    prof.speaker_mode = 'clone';
-    editingProfileDraft = prof;
-    lastShownWarningKey = '';
-    $('#pf-speaker-mode').value = 'clone';
-    if (
-      !state.cloningCaps.allowReference &&
-      (prof.conditioning_mode === 'reference' || $('#pf-cond-mode').value === 'reference')
-    ) {
-      prof.conditioning_mode = state.cloningCaps.allowEmbedding ? 'embedding' : 'auto';
-      $('#pf-cond-mode').value = prof.conditioning_mode;
-    }
-    applyCloningCapabilitiesToUi(state.cloningCaps, prof);
-    $('#pf-ref-status').textContent = t('profiles.refUploadedShort', { filename: file.name });
-    toast(t('profiles.refUploadedToast', { filename: file.name }), 'ok');
-    e.target.value = '';
-    if (state.cloningCaps.allowEmbedding) {
-      await runVoicePrecompute(prof, 'embedding', { auto: true });
     }
   });
 
@@ -3417,22 +3680,26 @@ async function init() {
   }
 
   $('#btn-save-profile').addEventListener('click', async () => {
-    cancelPendingPrecompute();
-    const base = getFormEditingProfile();
-    const updated = stripRedundantRawAudioIfNeeded(collectProfileFromForm(base));
-    await saveUserProfile(updated);
-    editingProfileDraft = null;
-    lastShownWarningKey = '';
-    state.profiles = await loadProfilesWithPresets();
-    state.activeProfileId = updated.id;
-    state.editingProfileId = updated.id;
-    await setSetting('activeProfileId', updated.id);
-    await applyActiveProfileChange();
-    const profilesDialog = $('#dialog-profiles');
-    if (profilesDialog?.open) {
-      profilesDialog.close();
+    try {
+      cancelPendingPrecompute();
+      const base = getFormEditingProfile();
+      const updated = stripRedundantRawAudioIfNeeded(collectProfileFromForm(base));
+      await saveUserProfile(updated);
+      editingProfileDraft = null;
+      lastShownWarningKey = '';
+      state.profiles = await loadProfilesWithPresets();
+      state.activeProfileId = updated.id;
+      state.editingProfileId = updated.id;
+      await setSetting('activeProfileId', updated.id);
+      await applyActiveProfileChange();
+      const profilesDialog = $('#dialog-profiles');
+      if (profilesDialog?.open) {
+        profilesDialog.close();
+      }
+      toast(t('profiles.savedToast', { name: updated.name }), 'ok');
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
     }
-    toast(t('profiles.savedToast', { name: updated.name }), 'ok');
   });
 
   function createDefaultProfile() {
@@ -3464,32 +3731,40 @@ async function init() {
   });
 
   $('#btn-create-profile').addEventListener('click', async () => {
-    cancelPendingPrecompute();
-    const fresh = createDefaultProfile();
-    await saveUserProfile(fresh);
-    editingProfileDraft = null;
-    lastShownWarningKey = '';
-    state.profiles = await loadProfilesWithPresets();
-    state.editingProfileId = fresh.id;
-    state.activeProfileId = fresh.id;
-    await setSetting('activeProfileId', fresh.id);
-    await applyActiveProfileChange(fresh);
-    toast(t('profiles.createdToast'), 'ok');
+    try {
+      cancelPendingPrecompute();
+      const fresh = createDefaultProfile();
+      await saveUserProfile(fresh);
+      editingProfileDraft = null;
+      lastShownWarningKey = '';
+      state.profiles = await loadProfilesWithPresets();
+      state.editingProfileId = fresh.id;
+      state.activeProfileId = fresh.id;
+      await setSetting('activeProfileId', fresh.id);
+      await applyActiveProfileChange(fresh);
+      toast(t('profiles.createdToast'), 'ok');
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   $('#btn-new-profile').addEventListener('click', async () => {
-    cancelPendingPrecompute();
-    const base = stripRedundantRawAudioIfNeeded(collectProfileFromForm(getFormEditingProfile()));
-    base.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
-    base.name = `${base.name}${t('profiles.newSuffix')}`;
-    await saveUserProfile(base);
-    editingProfileDraft = null;
-    state.profiles = await loadProfilesWithPresets();
-    state.editingProfileId = base.id;
-    state.activeProfileId = base.id;
-    await setSetting('activeProfileId', base.id);
-    await applyActiveProfileChange(base);
-    toast(t('profiles.duplicatedToast'), 'ok');
+    try {
+      cancelPendingPrecompute();
+      const base = stripRedundantRawAudioIfNeeded(collectProfileFromForm(getFormEditingProfile()));
+      base.id = `prof-${crypto.randomUUID().slice(0, 8)}`;
+      base.name = `${base.name}${t('profiles.newSuffix')}`;
+      await saveUserProfile(base);
+      editingProfileDraft = null;
+      state.profiles = await loadProfilesWithPresets();
+      state.editingProfileId = base.id;
+      state.activeProfileId = base.id;
+      await setSetting('activeProfileId', base.id);
+      await applyActiveProfileChange(base);
+      toast(t('profiles.duplicatedToast'), 'ok');
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   $('#btn-delete-profile').addEventListener('click', async () => {
@@ -3497,16 +3772,26 @@ async function init() {
       toast(t('profiles.cannotDeleteLast'), 'error');
       return;
     }
-    cancelPendingPrecompute();
     const target = getEditingProfile();
-    await deleteUserProfile(target.id);
-    editingProfileDraft = null;
-    state.profiles = await loadProfilesWithPresets();
-    state.activeProfileId = state.profiles[0].id;
-    state.editingProfileId = state.activeProfileId;
-    await setSetting('activeProfileId', state.activeProfileId);
-    await applyActiveProfileChange(getEditingProfile());
-    toast(t('profiles.deletedToast'));
+    const ok = await confirmAction({
+      title: t('profiles.confirmDeleteTitle'),
+      message: t('profiles.confirmDelete', { name: target?.name || '' }),
+      confirmLabel: t('confirm.deleteBtn'),
+    });
+    if (!ok) return;
+    try {
+      cancelPendingPrecompute();
+      await deleteUserProfile(target.id);
+      editingProfileDraft = null;
+      state.profiles = await loadProfilesWithPresets();
+      state.activeProfileId = state.profiles[0].id;
+      state.editingProfileId = state.activeProfileId;
+      await setSetting('activeProfileId', state.activeProfileId);
+      await applyActiveProfileChange(getEditingProfile());
+      toast(t('profiles.deletedToast'));
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   function makeUniqueProfileCopyName(baseName, existingNamesLower) {
@@ -3625,17 +3910,27 @@ async function init() {
   });
 
   $('#btn-reset-presets').addEventListener('click', async () => {
-    cancelPendingPrecompute();
-    await resetPresetsToDefaults();
-    editingProfileDraft = null;
-    state.profiles = await loadProfilesWithPresets();
-    state.dictionary = await loadDictionaryWithPresets();
-    state.activeProfileId = state.profiles[0]?.id || null;
-    state.editingProfileId = state.activeProfileId;
-    await setSetting('activeProfileId', state.activeProfileId);
-    await applyActiveProfileChange(getEditingProfile());
-    renderDictionaryList();
-    toast(t('profiles.resetPresetsToast'), 'ok');
+    const ok = await confirmAction({
+      title: t('profiles.confirmResetPresetsTitle'),
+      message: t('profiles.confirmResetPresets'),
+      confirmLabel: t('confirm.okBtn'),
+    });
+    if (!ok) return;
+    try {
+      cancelPendingPrecompute();
+      await resetPresetsToDefaults();
+      editingProfileDraft = null;
+      state.profiles = await loadProfilesWithPresets();
+      state.dictionary = await loadDictionaryWithPresets();
+      state.activeProfileId = state.profiles[0]?.id || null;
+      state.editingProfileId = state.activeProfileId;
+      await setSetting('activeProfileId', state.activeProfileId);
+      await applyActiveProfileChange(getEditingProfile());
+      renderDictionaryList();
+      toast(t('profiles.resetPresetsToast'), 'ok');
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   $('#btn-test-profile').addEventListener('click', async () => {
@@ -3831,27 +4126,41 @@ async function init() {
         return;
       }
     }
-    await saveDictionaryEntry({
-      pattern,
-      replacement,
-      match_type: matchType,
-      case_sensitive: caseSensitive,
-      language: '*',
-      stage: 'before_norm',
-      enabled: true,
-    });
-    $('#dict-pattern').value = '';
-    $('#dict-replacement').value = '';
-    state.dictionary = await loadDictionaryWithPresets();
-    renderDictionaryList();
-    await applyDictionaryChange();
+    try {
+      await saveDictionaryEntry({
+        pattern,
+        replacement,
+        match_type: matchType,
+        case_sensitive: caseSensitive,
+        language: '*',
+        stage: 'before_norm',
+        enabled: true,
+      });
+      $('#dict-pattern').value = '';
+      $('#dict-replacement').value = '';
+      state.dictionary = await loadDictionaryWithPresets();
+      renderDictionaryList();
+      await applyDictionaryChange();
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   $('#btn-clear-audio-cache').addEventListener('click', async () => {
-    await clearAllAudioCache();
-    await refreshChapterCacheBadge();
-    await refreshAudioCacheClearButtonLabel();
-    toast(t('library.audioCacheCleared'));
+    const ok = await confirmAction({
+      title: t('library.confirmClearAudioTitle'),
+      message: t('library.confirmClearAudio'),
+      confirmLabel: t('confirm.deleteBtn'),
+    });
+    if (!ok) return;
+    try {
+      await clearAllAudioCache();
+      await refreshChapterCacheBadge();
+      await refreshAudioCacheClearButtonLabel();
+      toast(t('library.audioCacheCleared'));
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    }
   });
 
   document.querySelectorAll('dialog').forEach((d) => {

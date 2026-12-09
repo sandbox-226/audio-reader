@@ -2,8 +2,23 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = '1.11';
+const APP_VERSION = '1.12';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
+const NETWORK_TIMEOUT_MS = 3500;
+const CRITICAL_SHELL_ASSETS = new Set([
+  './index.html',
+  './styles.css',
+  './presets/profiles.json',
+  './presets/dictionary.json',
+  './vendor/lamejs.js',
+]);
+function isCriticalShellAsset(asset) {
+  return (
+    CRITICAL_SHELL_ASSETS.has(asset) ||
+    asset.startsWith('./js/') ||
+    asset.startsWith('./web-engine/')
+  );
+}
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -42,14 +57,25 @@ self.addEventListener('install', (event) => {
         try {
           await cache.addAll(requests);
         } catch {
-          await Promise.allSettled(
-            requests.map(async (req) => {
+          const results = await Promise.allSettled(
+            SHELL_ASSETS.map(async (asset, idx) => {
+              const req = requests[idx];
               const res = await fetch(req);
               if (res.status === 200 && res.type === 'basic') {
                 await cache.put(req, res);
+                return true;
               }
+              return false;
             })
           );
+          const missingCritical = SHELL_ASSETS.filter(
+            (asset, idx) =>
+              isCriticalShellAsset(asset) &&
+              (results[idx].status !== 'fulfilled' || results[idx].value !== true)
+          );
+          if (missingCritical.length) {
+            throw new Error(`Critical shell assets failed to cache: ${missingCritical.join(', ')}`);
+          }
         }
       })
       .then(() => self.skipWaiting())
@@ -77,9 +103,22 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+async function findCachedShellEntry(request, url) {
+  const shell = await caches.open(SHELL_CACHE);
+  if (request.mode === 'navigate') {
+    return (await shell.match('./index.html')) || (await shell.match('./')) || null;
+  }
+  return (
+    (await shell.match(`${url.origin}${url.pathname}`)) ||
+    (await shell.match(request, { ignoreSearch: true })) ||
+    null
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
+  if (request.headers && typeof request.headers.has === 'function' && request.headers.has('range')) return;
   const url = new URL(request.url);
   // Leave cross-origin requests (e.g. Hugging Face model shards, remote ZONOS server) untouched
   // so worker.js manages 'zonos3-web-models-v6' directly with streaming progress.
@@ -94,43 +133,65 @@ self.addEventListener('fetch', (event) => {
       ? fetch(new Request(request.url, { cache: 'reload' }))
       : fetch(request, { cache: 'reload' });
 
-  // Network-first for app shell (HTML, JS, CSS, presets) so iOS/PWA updates apply immediately
-  event.respondWith(
-    networkFetch
-      .then((res) => {
-        if (res.status === 200 && res.type === 'basic') {
-          const copy = res.clone();
-          const key = request.mode === 'navigate' ? './index.html' : `${url.origin}${url.pathname}`;
-          event.waitUntil(
-            caches
-              .open(SHELL_CACHE)
-              .then((c) => c.put(key, copy))
-              .catch(() => {})
-          );
+  let timer = null;
+  const clearTimer = () => {
+    if (timer !== null && typeof clearTimeout === 'function') {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const offlineFallback = async () =>
+    (await findCachedShellEntry(request, url)) ||
+    new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+
+  const networkPromise = networkFetch.then((res) => {
+    clearTimer();
+    if (res.status === 200 && res.type === 'basic') {
+      const copy = res.clone();
+      const key = request.mode === 'navigate' ? './index.html' : `${url.origin}${url.pathname}`;
+      event.waitUntil(
+        caches
+          .open(SHELL_CACHE)
+          .then((c) => c.put(key, copy))
+          .catch(() => {})
+      );
+    }
+    if (request.mode === 'navigate' && res.redirected) {
+      return new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      });
+    }
+    return res;
+  });
+
+  const networkWithFallback = networkPromise.catch((err) => {
+    clearTimer();
+    return offlineFallback(err);
+  });
+
+  // Network-first with timeout fallback to SHELL_CACHE when a cached copy exists (prevents lie-fi hangs)
+  if (typeof setTimeout === 'function') {
+    const timeoutFallback = new Promise((resolve) => {
+      timer = setTimeout(async () => {
+        timer = null;
+        try {
+          const cached = await findCachedShellEntry(request, url);
+          if (cached) {
+            resolve(cached);
+            return;
+          }
+        } catch {
+          /* ignore cache lookup error and wait for network */
         }
-        if (request.mode === 'navigate' && res.redirected) {
-          return new Response(res.body, {
-            status: res.status,
-            statusText: res.statusText,
-            headers: res.headers,
-          });
-        }
-        return res;
-      })
-      .catch(async () => {
-        const shell = await caches.open(SHELL_CACHE);
-        if (request.mode === 'navigate') {
-          return (
-            (await shell.match('./index.html')) ||
-            (await shell.match('./')) ||
-            new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
-          );
-        }
-        return (
-          (await shell.match(`${url.origin}${url.pathname}`)) ||
-          (await shell.match(request, { ignoreSearch: true })) ||
-          new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
-        );
-      })
-  );
+        resolve(networkWithFallback);
+      }, NETWORK_TIMEOUT_MS);
+      timer?.unref?.();
+    });
+    event.respondWith(Promise.race([networkWithFallback, timeoutFallback]));
+  } else {
+    event.respondWith(networkWithFallback);
+  }
 });

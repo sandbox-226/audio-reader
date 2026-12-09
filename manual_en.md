@@ -54,16 +54,17 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 
 | Storage | Name / Store | What it holds | Notes |
 |---|---|---|---|
-| **IndexedDB** (`epub-zonos-reader-v1`) | `books` | Uploaded `.epub` files (raw bytes + title, author, cover) | Stored permanently until you delete the book in **Library**. |
+| **IndexedDB** (`epub-zonos-reader-v1`) | `books` | Uploaded `.epub` metadata (ID, title, author, cover, chapter blocks) | Stored permanently until you delete the book in **Library**; raw binary bytes live separately in `book_blobs`. |
+| **IndexedDB** | `book_blobs` | Raw binary `.epub` file bytes per stored book | Loaded only when needed so opening **Library** stays instant. |
 | **IndexedDB** | `book_progress` | Saved reading position (`chapterIndex`, `chunkIndex`) per book | Stored separately so updating progress never rewrites the whole EPUB file. |
 | **IndexedDB** | `profiles` | All saved and edited voice profiles | Initial presets are loaded on first launch from [`presets/profiles.json`](presets/profiles.json). |
 | **IndexedDB** | `dictionary` | Custom pronunciation & replacement rules | Initial rules are loaded from [`presets/dictionary.json`](presets/dictionary.json). |
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above configurable limit** (`200 MB – 10 GB`, default **1 GB**; the active chapter is protected during cleanup). |
-| **IndexedDB** | `audio_cache_meta` | Lightweight metadata for `audio_cache` (byte size, last access timestamp, book/chapter IDs) | Enables instant cache stats and LRU eviction without loading MP3 blobs. |
+| **IndexedDB** | `audio_cache_meta` | Lightweight metadata for `audio_cache` (byte size, last access timestamp for LRU, book/chapter IDs) | Refreshed on cache hits so true LRU eviction and instant stats run without reading MP3 blobs. |
 | **IndexedDB** | `settings` | Active profile, interface language (`uiLang`), font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.11` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-1.12` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
-| **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; automatically deleted once downloaded or aborted. |
+| **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; cleaned immediately on abort or within 15 minutes / next export after download (leaving time for the iOS Share Sheet). |
 | **sessionStorage** | `epub_reader_auto_updated_to` | Version targeted by the last automatic SW update reload | Reload loop guard within the current browser session. |
 
 ### Where and How to Clear Cache & Stored Data
@@ -120,8 +121,10 @@ The bottom player bar appears once a book (or sample chapter) is open:
 * Tap the button again any time (`⏹ Stop prebuffering`) to cancel prebuffering early.
 
 ### `⬇ Chapter MP3`
-* Synthesizes any remaining uncached chunks in the current chapter, stitches them together, and downloads `<chapter-title>.mp3`.
+* Synthesizes any remaining uncached chunks in the current chapter, stitches their **128 kbps CBR MP3** frames together, and downloads `<chapter-title>.mp3` (or opens the native Share Sheet on iOS).
 * Uses OPFS streaming (`js/opfs-writer-worker.js`) when available so long chapters consume very little RAM, and automatically falls back to safe in-memory assembly otherwise.
+
+> **Confirmation & safety guards:** Deleting books, clearing audio or model caches, deleting a voice profile, and resetting defaults all ask for confirmation first. Clearing the cached WebGPU model is also blocked while playback, model loading, or export is active.
 
 ---
 
@@ -133,7 +136,7 @@ Click the **`WebGPU: ...`** status pill in the top bar to open **ZONOS3-Mini Mod
 |---|---|---|---|
 | **Speech synthesis mode** | `webgpu` / `remote` | `webgpu` | **WebGPU:** 100% local in browser.<br>**Remote / LAN:** sends synthesis requests to a ZONOS3-Mini server you run elsewhere (ideal for older phones without WebGPU). |
 | **WebGPU model weights source** | HTTPS URL | `https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/web/` | Base URL used once to download `zonos3-web-v1` shards into Cache Storage. Shown in WebGPU mode. |
-| **Running ZONOS3-Mini server URL** | URL (`http://` or `https://`) | `http://127.0.0.1:1919` | Address of your local / LAN / Tailscale server (shown in `remote` mode). |
+| **Running ZONOS3-Mini server URL** | URL (`http://` or `https://`) | `http://127.0.0.1:1919` | Address of your local / LAN / Tailscale server (shown in `remote` mode). Displays a privacy notice and warns if an HTTPS page points to a plain `http://` LAN address (Mixed Content). |
 | **Chunks generated ahead (lookahead)** | `1` – `30` | `4` | How many upcoming chunks are synthesized in the background while you listen. Higher values add buffer against pauses at the cost of sustained GPU load. |
 | **Pause between cached chunk syntheses (s)** | `0` – `10` (step `0.5`) | `0` | Background *cooldown* wait between finishing one prebuffered/lookahead chunk and starting the next. Setting **`2–6 s`** on mobile significantly reduces heat and battery drain. The currently playing chunk starts immediately without cooldown. |
 | **MP3 audio disk cache limit (MB)** | `200` – `10240` (`200 MB – 10 GB`) | `1024` (`1 GB`) | Maximum size of pre-rendered MP3 chunks stored in IndexedDB (`audio_cache`). When exceeded, the oldest chunks outside the active chapter are automatically evicted (LRU). |

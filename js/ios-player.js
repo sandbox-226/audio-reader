@@ -14,34 +14,22 @@
 // 4. Full MediaSession API integration: Lock Screen / Control Center / AirPods metadata & transport controls.
 
 import { createSilentKeepAliveWavUrl, processChunkAudio } from './audio-norm.js';
-import { getCachedChunkAudio, makeAudioCacheKey, putCachedChunkAudio } from './storage.js';
+import {
+  extractCachedAudio,
+  getCachedChunkAudio,
+  hashTextForCacheKey,
+  makeAudioCacheKey,
+  putCachedChunkAudio,
+} from './storage.js';
 import { computeProfileSignature } from './zonos-engine.js';
 
-function _hashTextShort(text) {
-  const str = String(text || '');
-  let hash = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    hash ^= str.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+function isEnPlayerLocale() {
+  if (typeof document === 'undefined') return false;
+  return String(document.documentElement?.lang || 'cs').trim().toLowerCase().startsWith('en');
 }
 
-function _extractCachedAudio(record) {
-  if (!record) return null;
-  if (record.audioBuffer) {
-    return {
-      buffer: record.audioBuffer,
-      mimeType: record.mimeType || 'audio/mpeg',
-    };
-  }
-  if (record.wavBuffer) {
-    return {
-      buffer: record.wavBuffer,
-      mimeType: 'audio/wav',
-    };
-  }
-  return null;
+function plMsg(cs, en) {
+  return isEnPlayerLocale() ? en : cs;
 }
 
 export function isIOSDevice() {
@@ -63,6 +51,7 @@ export class AudiobookPlayer {
     this.keepaliveUrl = createSilentKeepAliveWavUrl();
     this.keepaliveAudio.src = this.keepaliveUrl;
     this.keepaliveAudio.loop = true;
+    // Note: iOS WebKit treats HTMLMediaElement.volume as read-only (real silence comes from -90 dBFS dither)
     this.keepaliveAudio.volume = 0.02;
 
     this.book = null; // { id, title, author, language, coverDataUrl, chapters }
@@ -149,6 +138,7 @@ export class AudiobookPlayer {
       const skip = details.seekOffset || 10;
       if (this.mainAudio.currentTime > skip + 1) {
         this.mainAudio.currentTime = Math.max(0, this.mainAudio.currentTime - skip);
+        this._updateMediaPositionState();
       } else {
         this.prevChunk();
       }
@@ -157,8 +147,19 @@ export class AudiobookPlayer {
       const skip = details.seekOffset || 10;
       if (Number.isFinite(this.mainAudio.duration) && this.mainAudio.currentTime + skip < this.mainAudio.duration - 0.5) {
         this.mainAudio.currentTime += skip;
+        this._updateMediaPositionState();
       } else {
         this.nextChunk();
+      }
+    });
+    safeHandler('seekto', (details) => {
+      if (
+        Number.isFinite(details?.seekTime) &&
+        Number.isFinite(this.mainAudio.duration) &&
+        this.mainAudio.duration > 0
+      ) {
+        this.mainAudio.currentTime = Math.max(0, Math.min(this.mainAudio.duration, details.seekTime));
+        this._updateMediaPositionState();
       }
     });
   }
@@ -168,15 +169,19 @@ export class AudiobookPlayer {
     const chapter = this.book.chapters[this.chapterIndex];
     const artwork = [];
     if (this.book.coverDataUrl) {
-      artwork.push({ src: this.book.coverDataUrl, sizes: '512x512' });
+      const mimeMatch = String(this.book.coverDataUrl).match(/^data:(image\/[a-z0-9.+-]+);/i);
+      const art = { src: this.book.coverDataUrl };
+      if (mimeMatch) art.type = mimeMatch[1].toLowerCase();
+      artwork.push(art);
     } else if (typeof location !== 'undefined') {
       artwork.push({ src: new URL('./icons/icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' });
     }
     try {
+      const chFallback = plMsg(`Kapitola ${this.chapterIndex + 1}`, `Chapter ${this.chapterIndex + 1}`);
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: `${chapter?.title || `Kapitola ${this.chapterIndex + 1}`} (${this.chunkIndex + 1}/${Math.max(1, this.chunks.length)})`,
-        artist: this.book.author || 'EPUB Čtečka',
-        album: this.book.title || 'Audiokniha',
+        title: `${chapter?.title || chFallback} (${this.chunkIndex + 1}/${Math.max(1, this.chunks.length)})`,
+        artist: this.book.author || plMsg('EPUB Čtečka', 'EPUB Reader'),
+        album: this.book.title || plMsg('Audiokniha', 'Audiobook'),
         artwork,
       });
     } catch {
@@ -382,7 +387,7 @@ export class AudiobookPlayer {
 
   _chunkCacheKey(targetChunkIndex, sig = computeProfileSignature(this.profile)) {
     const chunk = this.chunks[targetChunkIndex];
-    const th = chunk?.normalizedText ? _hashTextShort(chunk.normalizedText) : '';
+    const th = chunk?.normalizedText ? hashTextForCacheKey(chunk.normalizedText) : '';
     return makeAudioCacheKey(this.book.id, this.chapterIndex, targetChunkIndex, sig, th);
   }
 
@@ -391,8 +396,8 @@ export class AudiobookPlayer {
       return false;
     }
     const cacheKey = this._chunkCacheKey(targetChunkIndex);
-    const cached = await getCachedChunkAudio(cacheKey);
-    return Boolean(_extractCachedAudio(cached));
+    const cached = await getCachedChunkAudio(cacheKey, { touch: false });
+    return Boolean(extractCachedAudio(cached));
   }
 
   async ensureChunkAudio(targetChunkIndex, { signal = null } = {}) {
@@ -412,7 +417,7 @@ export class AudiobookPlayer {
     const cacheKey = this._chunkCacheKey(targetChunkIndex, sig);
 
     const cached = await getCachedChunkAudio(cacheKey);
-    const hit = _extractCachedAudio(cached);
+    const hit = extractCachedAudio(cached);
     if (hit) {
       return hit;
     }
@@ -420,7 +425,8 @@ export class AudiobookPlayer {
     let entry = this._inFlightMap.get(cacheKey);
     if (!entry) {
       const ctrl = new AbortController();
-      const promise = (async () => {
+      const createdEntry = { promise: null, ctrl, waiters: 0 };
+      createdEntry.promise = (async () => {
         this.synthesizing = true;
         this._emit('synth-start', { chunkIndex: targetChunkIndex, totalChunks: snapTotalChunks });
         try {
@@ -495,12 +501,14 @@ export class AudiobookPlayer {
             mimeType: processed.mimeType,
           };
         } finally {
-          this._inFlightMap.delete(cacheKey);
+          if (this._inFlightMap.get(cacheKey) === createdEntry) {
+            this._inFlightMap.delete(cacheKey);
+          }
           this.synthesizing = this._inFlightMap.size > 0;
           this._emit('synth-end', { chunkIndex: targetChunkIndex });
         }
       })();
-      entry = { promise, ctrl, waiters: 0 };
+      entry = createdEntry;
       this._inFlightMap.set(cacheKey, entry);
     }
 
@@ -511,7 +519,9 @@ export class AudiobookPlayer {
       cleaned = true;
       entry.waiters = Math.max(0, entry.waiters - 1);
       if (entry.waiters === 0) {
-        this._inFlightMap.delete(cacheKey);
+        if (this._inFlightMap.get(cacheKey) === entry) {
+          this._inFlightMap.delete(cacheKey);
+        }
         entry.ctrl.abort();
       }
     };
@@ -579,18 +589,35 @@ export class AudiobookPlayer {
     const ctrl = new AbortController();
     this._lookaheadAbortController = ctrl;
     const end = Math.min(this.chunks.length, startFromChunk + 1 + this.lookaheadCount);
+    let consecutiveErrors = 0;
     for (let idx = startFromChunk + 1; idx < end; idx++) {
       if (token !== this._sessionToken || lookaheadToken !== this._lookaheadToken || !this.playing) return;
       try {
         const wasCached = await this.isChunkCached(idx);
         await this.ensureChunkWav(idx, { signal: ctrl.signal });
+        consecutiveErrors = 0;
         if (!wasCached && this.synthCooldownMs > 0 && idx + 1 < end) {
           await this._sleepAbortable(this.synthCooldownMs, ctrl.signal);
         }
       } catch (err) {
-        if (err?.name === 'AbortError') return;
-        console.warn('Přednačítání bloku selhalo:', err);
-        return;
+        if (err?.name === 'AbortError' || ctrl.signal.aborted) return;
+        await this._sleepAbortable(400, ctrl.signal);
+        if (token !== this._sessionToken || lookaheadToken !== this._lookaheadToken || !this.playing || ctrl.signal.aborted) {
+          return;
+        }
+        try {
+          const wasCachedRetry = await this.isChunkCached(idx);
+          await this.ensureChunkWav(idx, { signal: ctrl.signal });
+          consecutiveErrors = 0;
+          if (!wasCachedRetry && this.synthCooldownMs > 0 && idx + 1 < end) {
+            await this._sleepAbortable(this.synthCooldownMs, ctrl.signal);
+          }
+        } catch (retryErr) {
+          if (retryErr?.name === 'AbortError' || ctrl.signal.aborted) return;
+          consecutiveErrors += 1;
+          console.warn(plMsg('Přednačítání bloku selhalo:', 'Lookahead chunk synthesis failed:'), retryErr);
+          if (consecutiveErrors >= 3) return;
+        }
       }
     }
   }

@@ -28,7 +28,7 @@
     <div class="topbar-left">
       <button type="button" id="btn-toggle-toc" class="btn ghost btn-sm" title="Obsah kapitol" data-i18n="topbar.toc" data-i18n-title="topbar.tocTitle">☰ Kapitoly</button>
       <span id="book-header-title" class="book-header-title">EPUB Čtečka &amp; ZONOS3 WebGPU</span>
-      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">1.11</span>
+      <span id="app-version-badge" class="app-version-badge" title="Verze webové aplikace">1.12</span>
     </div>
     <div class="topbar-right">
       <button type="button" id="btn-open-epub" class="btn primary btn-sm" data-i18n="topbar.openEpub">📂 Otevřít EPUB</button>
@@ -178,6 +178,9 @@
         <div class="field-row">
           <label for="input-remote-url" data-i18n="model.remoteUrlLabel">Adresa běžícího ZONOS3-Mini serveru (např. Mac v LAN / Tailscale)</label>
           <input type="url" id="input-remote-url" value="http://127.0.0.1:1919">
+        </div>
+        <div id="remote-privacy-banner" class="info-banner" data-i18n="model.remotePrivacyNotice">
+          Poznámka k soukromí: V režimu vzdáleného serveru se text knihy, nastavení a případný vzorek hlasu odesílají na zadanou adresu serveru.
         </div>
       </div>
 
@@ -496,6 +499,21 @@
         </div>
       </div>
       <div id="manual-content" class="manual-content"></div>
+    </div>
+  </dialog>
+
+  <!-- Dialog 5: Destructive Action Confirmation -->
+  <dialog id="dialog-confirm" class="app-dialog dialog-confirm" data-confirm-dialog="true" aria-labelledby="confirm-dialog-title">
+    <div class="dialog-inner">
+      <div class="dialog-header">
+        <h2 id="confirm-dialog-title" data-i18n="confirm.defaultTitle">Potvrdit akci</h2>
+        <button type="button" id="btn-close-dialog-confirm" class="btn ghost btn-xs" aria-label="Zavřít okno" data-i18n-aria-label="dialog.closeAria">✕</button>
+      </div>
+      <p id="confirm-dialog-message" class="confirm-dialog-message"></p>
+      <div class="dialog-footer confirm-dialog-footer">
+        <button type="button" id="btn-confirm-cancel" class="btn secondary" data-i18n="confirm.cancelBtn">Zrušit</button>
+        <button type="button" id="btn-confirm-ok" class="btn danger" data-i18n="confirm.okBtn">Potvrdit</button>
+      </div>
     </div>
   </dialog>
 

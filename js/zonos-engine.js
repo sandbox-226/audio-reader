@@ -7,6 +7,24 @@ import { resolveZonosLanguage } from './text-norm.js';
 
 export const DEFAULT_HF_WEB_MODELS_URL = 'https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/main/web/';
 
+function isEnZonosLocale() {
+  if (typeof document === 'undefined') return false;
+  return String(document.documentElement?.lang || 'cs').trim().toLowerCase().startsWith('en');
+}
+
+function zeMsg(cs, en) {
+  return isEnZonosLocale() ? en : cs;
+}
+
+function bytesToAscii(bytes) {
+  let out = '';
+  const step = 0x4000;
+  for (let i = 0; i < bytes.length; i += step) {
+    out += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return out;
+}
+
 const RAW_CONTROL_SETS = new Set([
   'identity',
   'pitch',
@@ -59,7 +77,7 @@ function base64ToBytes(b64) {
   let clean = String(b64 || '').trim();
   if (clean.startsWith('data:')) {
     const idx = clean.indexOf(',');
-    if (idx < 0) throw new Error('Neplatný data URL pro base64.');
+    if (idx < 0) throw new Error(zeMsg('Neplatný data URL pro base64.', 'Invalid base64 data URL.'));
     clean = clean.slice(idx + 1);
   }
   clean = clean.replace(/\s+/g, '');
@@ -72,7 +90,7 @@ function base64ToBytes(b64) {
   const cleanNoPad = clean.replace(/=+$/, '');
   const pad = clean.length - cleanNoPad.length;
   if (pad > 2 || clean.length % 4 !== 0) {
-    throw new Error('Neplatný formát base64.');
+    throw new Error(zeMsg('Neplatný formát base64.', 'Invalid base64 format.'));
   }
   const out = new Uint8Array(Math.floor((cleanNoPad.length * 3) / 4));
   let p = 0;
@@ -82,7 +100,7 @@ function base64ToBytes(b64) {
     const c = i + 2 < cleanNoPad.length ? BASE64_ALPHA.indexOf(cleanNoPad[i + 2]) : 0;
     const d = i + 3 < cleanNoPad.length ? BASE64_ALPHA.indexOf(cleanNoPad[i + 3]) : 0;
     if (a < 0 || b < 0 || c < 0 || d < 0) {
-      throw new Error('Neplatný znak v base64.');
+      throw new Error(zeMsg('Neplatný znak v base64.', 'Invalid character in base64.'));
     }
     const n = (a << 18) | (b << 12) | (c << 6) | d;
     out[p++] = (n >> 16) & 255;
@@ -125,9 +143,9 @@ export function decodeFloat32NpyBase64(b64) {
   if (
     u8.length < 10 ||
     u8[0] !== 0x93 ||
-    String.fromCharCode(...u8.subarray(1, 6)) !== 'NUMPY'
+    bytesToAscii(u8.subarray(1, 6)) !== 'NUMPY'
   ) {
-    throw new Error('Neplatná hlavička .npy souboru.');
+    throw new Error(zeMsg('Neplatná hlavička .npy souboru.', 'Invalid .npy header.'));
   }
   const major = u8[6];
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -140,31 +158,46 @@ export function decodeFloat32NpyBase64(b64) {
     headerLen = dv.getUint32(8, true);
     dataOffset = 12 + headerLen;
   } else {
-    throw new Error(`Nepodporovaná verze .npy (${major}).`);
+    throw new Error(zeMsg(`Nepodporovaná verze .npy (${major}).`, `Unsupported .npy version (${major}).`));
   }
   if (dataOffset > u8.length || headerLen > 65536) {
-    throw new Error('Poškozený .npy soubor (neplatná nebo zkrácená hlavička).');
+    throw new Error(
+      zeMsg(
+        'Poškozený .npy soubor (neplatná nebo zkrácená hlavička).',
+        'Corrupt .npy file (invalid or truncated header).'
+      )
+    );
   }
-  const headerStr = String.fromCharCode(...u8.subarray(dataOffset - headerLen, dataOffset));
+  const headerStr = bytesToAscii(u8.subarray(dataOffset - headerLen, dataOffset));
   const descrMatch = /'descr'\s*:\s*'([^']+)'/.exec(headerStr);
   const orderMatch = /'fortran_order'\s*:\s*(True|False)/.exec(headerStr);
   const shapeMatch = /'shape'\s*:\s*\(([^)]*)\)/.exec(headerStr);
   if (!descrMatch || !orderMatch || !shapeMatch) {
-    throw new Error('Neúplná metadata .npy hlavičky.');
+    throw new Error(zeMsg('Neúplná metadata .npy hlavičky.', 'Incomplete .npy header metadata.'));
   }
   if (descrMatch[1] !== '<f4') {
-    throw new Error(`Nepodporovaný dtype v .npy (${descrMatch[1]}), očekáváno <f4.`);
+    throw new Error(
+      zeMsg(
+        `Nepodporovaný dtype v .npy (${descrMatch[1]}), očekáváno <f4.`,
+        `Unsupported .npy dtype (${descrMatch[1]}), expected <f4.`
+      )
+    );
   }
   if (orderMatch[1] !== 'False') {
-    throw new Error('Nepodporovaný Fortran order v .npy.');
+    throw new Error(zeMsg('Nepodporovaný Fortran order v .npy.', 'Unsupported Fortran order in .npy.'));
   }
   const dims = (shapeMatch[1].match(/\d+/g) || []).map(Number);
   if (dims.length !== 1 || !Number.isFinite(dims[0])) {
-    throw new Error(`Očekáváno 1D pole embeddingu, nalezen tvar (${dims.join(', ')}).`);
+    throw new Error(
+      zeMsg(
+        `Očekáváno 1D pole embeddingu, nalezen tvar (${dims.join(', ')}).`,
+        `Expected 1D embedding array, found shape (${dims.join(', ')}).`
+      )
+    );
   }
   const count = dims[0];
   if (dataOffset + count * 4 > u8.length) {
-    throw new Error('Zkrácená data v .npy souboru.');
+    throw new Error(zeMsg('Zkrácená data v .npy souboru.', 'Truncated data in .npy file.'));
   }
   const out = new Float32Array(count);
   for (let i = 0; i < count; i++) {
@@ -449,14 +482,20 @@ export class ZonosBrowserEngine {
     if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) {
       return {
         supported: false,
-        reason: 'Tento prohlížeč nemá zapnuté WebGPU (vyžaduje Chrome 121+ na Androidu 12+ / desktopu nebo Safari na iOS 18.2+).',
+        reason: zeMsg(
+          'Tento prohlížeč nemá zapnuté WebGPU (vyžaduje Chrome 121+ na Androidu 12+ / desktopu nebo Safari na iOS 18.2+).',
+          'WebGPU is not enabled in this browser (requires Chrome 121+ on Android 12+ / desktop or Safari on iOS 18.2+).'
+        ),
       };
     }
     const probePromise = (async () => {
       try {
         const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
         if (!adapter) {
-          return { supported: false, reason: 'WebGPU adaptér nebyl nalezen.' };
+          return {
+            supported: false,
+            reason: zeMsg('WebGPU adaptér nebyl nalezen.', 'No WebGPU adapter found.'),
+          };
         }
         const info = adapter.info || {};
         const maxStorageBuf = adapter.limits?.maxStorageBufferBindingSize || 0;
@@ -544,7 +583,7 @@ export class ZonosBrowserEngine {
       return fetch(`${this.remoteUrl}${path}`, init);
     }
     if (!this._webMod) {
-      throw new Error('WebGPU engine ještě není načten.');
+      throw new Error(zeMsg('WebGPU engine ještě není načten.', 'WebGPU engine is not loaded yet.'));
     }
     // Always pass an explicit origin so URL.pathname inside engine.js resolves to '/v2/...'
     // even when hosted under a GitHub Pages repository subdirectory!
@@ -562,7 +601,7 @@ export class ZonosBrowserEngine {
           if (!st.loading) {
             unsub();
             if (st.ready) resolve();
-            else reject(new Error(st.lastError || 'Inicializace ZONOS3 selhala.'));
+            else reject(new Error(st.lastError || zeMsg('Inicializace ZONOS3 selhala.', 'ZONOS3 initialization failed.')));
           }
         });
       });
@@ -582,7 +621,12 @@ export class ZonosBrowserEngine {
 
     const assertCurrentInit = () => {
       if (!isCurrentInit()) {
-        const err = new Error('Inicializace ZONOS3 byla přerušena změnou nastavení.');
+        const err = new Error(
+          zeMsg(
+            'Inicializace ZONOS3 byla přerušena změnou nastavení.',
+            'ZONOS3 initialization was cancelled due to settings change.'
+          )
+        );
         err.superseded = true;
         throw err;
       }
@@ -618,7 +662,12 @@ export class ZonosBrowserEngine {
           } catch (err) {
             assertCurrentInit();
             if (timedOut) {
-              throw new Error(`Vzdálený ZONOS3 server na ${targetRemoteUrl} neodpověděl včas (timeout).`);
+              throw new Error(
+                zeMsg(
+                  `Vzdálený ZONOS3 server na ${targetRemoteUrl} neodpověděl včas (timeout).`,
+                  `Remote ZONOS3 server at ${targetRemoteUrl} did not respond in time (timeout).`
+                )
+              );
             }
             throw err;
           } finally {
@@ -631,7 +680,12 @@ export class ZonosBrowserEngine {
           }
           assertCurrentInit();
           if (!healthRes.ok) {
-            throw new Error(`Vzdálený ZONOS3 server na ${targetRemoteUrl} neodpovídá (${healthRes.status}).`);
+            throw new Error(
+              zeMsg(
+                `Vzdálený ZONOS3 server na ${targetRemoteUrl} neodpovídá (${healthRes.status}).`,
+                `Remote ZONOS3 server at ${targetRemoteUrl} is unreachable (${healthRes.status}).`
+              )
+            );
           }
         } else {
           // Request Persistent Storage so Safari/iOS/Chrome keeps the ~1 GB model cache on disk
@@ -799,7 +853,12 @@ export class ZonosBrowserEngine {
       payload.speaker_mode = 'reference';
       if (rawKeys.length) {
         for (const rk of rawKeys) delete activeControls[rk];
-        warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+        warnings.push(
+          zeMsg(
+            `Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`,
+            `Skipped raw sliders in reference mode: ${rawKeys.join(', ')}`
+          )
+        );
       }
     };
 
@@ -809,14 +868,22 @@ export class ZonosBrowserEngine {
       payload.speaker_mode = mode;
       if (mode === 'reference' && rawKeys.length) {
         for (const rk of rawKeys) delete activeControls[rk];
-        warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+        warnings.push(
+          zeMsg(
+            `Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`,
+            `Skipped raw sliders in reference mode: ${rawKeys.join(', ')}`
+          )
+        );
       }
     };
 
     if (profile?.speaker_mode === 'clone') {
       if (!hasAnyCloneSource) {
         useFallbackSpeaker(
-          'Profil je nastaven na klonování, ale v prohlížeči nemá nahraný vzorek WAV ani předpočítaný hlas — použit záložní vestavěný hlas.'
+          zeMsg(
+            'Profil je nastaven na klonování, ale v prohlížeči nemá nahraný vzorek WAV ani předpočítaný hlas — použit záložní vestavěný hlas.',
+            'Profile is set to voice cloning, but has no uploaded WAV sample or precomputed voice in this browser — using built-in fallback voice.'
+          )
         );
       } else if (condMode === 'reference') {
         if (hasPrecomputedRef) {
@@ -826,16 +893,25 @@ export class ZonosBrowserEngine {
         } else if (hasPrecomputedEmb) {
           attachPrecomputedEmbedding();
           warnings.push(
-            'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit předpočítaný Speaker embedding (192D).'
+            zeMsg(
+              'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit předpočítaný Speaker embedding (192D).',
+              '“Reference prefix” mode requires ~2.8 GB of free memory — using precomputed Speaker embedding (192D).'
+            )
           );
         } else if (caps.allowEmbedding && hasRawAudio) {
           attachRawAudio('embedding');
           warnings.push(
-            'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).'
+            zeMsg(
+              'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).',
+              '“Reference prefix” mode requires ~2.8 GB of free memory — using Speaker embedding (192D).'
+            )
           );
         } else {
           useFallbackSpeaker(
-            'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
+            zeMsg(
+              'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.',
+              'Insufficient browser memory/storage for voice cloning — using built-in fallback voice.'
+            )
           );
         }
       } else if (condMode === 'embedding' || rawKeys.length > 0) {
@@ -848,8 +924,14 @@ export class ZonosBrowserEngine {
         } else {
           useFallbackSpeaker(
             canClone
-              ? 'Nedostatek volné paměti pro Speaker embedding (~45 MB) — použit záložní vestavěný hlas.'
-              : 'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
+              ? zeMsg(
+                  'Nedostatek volné paměti pro Speaker embedding (~45 MB) — použit záložní vestavěný hlas.',
+                  'Insufficient free memory for Speaker embedding (~45 MB) — using built-in fallback voice.'
+                )
+              : zeMsg(
+                  'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.',
+                  'Insufficient browser memory/storage for voice cloning — using built-in fallback voice.'
+                )
           );
         }
       } else {
@@ -864,7 +946,10 @@ export class ZonosBrowserEngine {
           attachRawAudio('embedding');
         } else {
           useFallbackSpeaker(
-            'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.'
+            zeMsg(
+              'Nedostatek volné paměti prohlížeče pro klonování hlasu — použit záložní vestavěný hlas.',
+              'Insufficient browser memory/storage for voice cloning — using built-in fallback voice.'
+            )
           );
         }
       }
@@ -877,12 +962,20 @@ export class ZonosBrowserEngine {
           payload.speaker_mode = 'reference';
           if (rawKeys.length) {
             for (const rk of rawKeys) delete activeControls[rk];
-            warnings.push(`Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`);
+            warnings.push(
+              zeMsg(
+                `Vynechány raw posuvníky v režimu reference: ${rawKeys.join(', ')}`,
+                `Skipped raw sliders in reference mode: ${rawKeys.join(', ')}`
+              )
+            );
           }
         } else {
           payload.speaker_mode = 'embedding';
           warnings.push(
-            'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).'
+            zeMsg(
+              'Režim „Referenční prefix“ vyžaduje ~2,8 GB volného místa — použit Speaker embedding (192D).',
+              '“Reference prefix” mode requires ~2.8 GB of free memory — using Speaker embedding (192D).'
+            )
           );
         }
       } else if (rawKeys.length) {
@@ -901,13 +994,22 @@ export class ZonosBrowserEngine {
         payload.laci = false;
         warnings.push(
           laciLangs.length === 0
-            ? 'Engine nemá načtené LACI hlavy — generuji bez LACI.'
-            : `Engine nemá načtené LACI hlavy pro jazyk „${zonosLang}“ — generuji bez LACI.`
+            ? zeMsg(
+                'Engine nemá načtené LACI hlavy — generuji bez LACI.',
+                'Engine has no LACI heads loaded — generating without LACI.'
+              )
+            : zeMsg(
+                `Engine nemá načtené LACI hlavy pro jazyk „${zonosLang}“ — generuji bez LACI.`,
+                `Engine has no LACI heads loaded for language "${zonosLang}" — generating without LACI.`
+              )
         );
       } else if (payload.speaker_cfg_scale !== 1.0) {
         payload.speaker_cfg_scale = 1.0;
         warnings.push(
-          'Při zapnutém LACI byla věrnost hlasu (speaker_cfg_scale) automaticky nastavena na 1.0.'
+          zeMsg(
+            'Při zapnutém LACI byla věrnost hlasu (speaker_cfg_scale) automaticky nastavena na 1.0.',
+            'With LACI enabled, speaker fidelity (speaker_cfg_scale) was automatically locked to 1.0.'
+          )
         );
       }
     }
@@ -957,7 +1059,14 @@ export class ZonosBrowserEngine {
     if (signal?.aborted) {
       throw new DOMException('The operation was aborted.', 'AbortError');
     }
-    if (!audioBase64) throw new Error('Chybí referenční nahrávka pro výpočet embeddingu.');
+    if (!audioBase64) {
+      throw new Error(
+        zeMsg(
+          'Chybí referenční nahrávka pro výpočet embeddingu.',
+          'Missing reference audio for embedding extraction.'
+        )
+      );
+    }
     const baseName = String(filename || 'reference').replace(/\.[^.]+$/, '');
     const embeddingName = `${baseName || 'speaker'}.npy`;
 
@@ -977,11 +1086,21 @@ export class ZonosBrowserEngine {
         signal,
       });
       if (!createRes.ok) {
-        throw new Error(`Vzdálené uložení vzorku selhalo (${createRes.status}).`);
+        throw new Error(
+          zeMsg(
+            `Vzdálené uložení vzorku selhalo (${createRes.status}).`,
+            `Remote speaker sample upload failed (${createRes.status}).`
+          )
+        );
       }
       const created = await createRes.json();
       if (!created?.id) {
-        throw new Error('Vzdálený server nevrátil ID dočasného hlasu.');
+        throw new Error(
+          zeMsg(
+            'Vzdálený server nevrátil ID dočasného hlasu.',
+            'Remote server did not return a temporary speaker ID.'
+          )
+        );
       }
       const speakerId = encodeURIComponent(created.id);
       let embJson;
@@ -991,7 +1110,12 @@ export class ZonosBrowserEngine {
           signal,
         });
         if (!embRes.ok) {
-          throw new Error(`Vzdálený výpočet embeddingu selhal (${embRes.status}).`);
+          throw new Error(
+            zeMsg(
+              `Vzdálený výpočet embeddingu selhal (${embRes.status}).`,
+              `Remote embedding extraction failed (${embRes.status}).`
+            )
+          );
         }
         embJson = await embRes.json();
       } finally {
@@ -1006,7 +1130,12 @@ export class ZonosBrowserEngine {
         rawVec.length !== 192 ||
         !rawVec.every((v) => typeof v === 'number' && Number.isFinite(v))
       ) {
-        throw new Error('Vzdálený server nevrátil platný 192D vektor embeddingu.');
+        throw new Error(
+          zeMsg(
+            'Vzdálený server nevrátil platný 192D vektor embeddingu.',
+            'Remote server did not return a valid 192D embedding vector.'
+          )
+        );
       }
       const arr = Float32Array.from(rawVec);
       return {
@@ -1045,12 +1174,29 @@ export class ZonosBrowserEngine {
     if (signal?.aborted) {
       throw new DOMException('The operation was aborted.', 'AbortError');
     }
-    if (!audioBase64) throw new Error('Chybí referenční nahrávka pro výpočet referenčních kódů.');
+    if (!audioBase64) {
+      throw new Error(
+        zeMsg(
+          'Chybí referenční nahrávka pro výpočet referenčních kódů.',
+          'Missing reference audio for reference-code extraction.'
+        )
+      );
+    }
     if (this.mode === 'remote') {
-      throw new Error('Předpočítání referenčních kódů v prohlížeči vyžaduje režim WebGPU (≥ 4096 MB).');
+      throw new Error(
+        zeMsg(
+          'Předpočítání referenčních kódů v prohlížeči vyžaduje režim WebGPU (≥ 4096 MB).',
+          'Precomputing reference codes in the browser requires WebGPU mode (≥ 4096 MB).'
+        )
+      );
     }
     if (!this.cloningCapabilities?.allowReference) {
-      throw new Error('Referenční prefix vyžaduje WebGPU ≥ 4096 MB a ~2,8 GB volného úložiště.');
+      throw new Error(
+        zeMsg(
+          'Referenční prefix vyžaduje WebGPU ≥ 4096 MB a ~2,8 GB volného úložiště.',
+          'Reference prefix requires WebGPU ≥ 4096 MB and ~2.8 GB of free storage.'
+        )
+      );
     }
     await requestPersistentStorage();
     if (signal?.aborted) {
@@ -1081,7 +1227,7 @@ export class ZonosBrowserEngine {
   synthesizeWav(text, profile, { bookLanguage = 'cs', signal = null } = {}) {
     const run = async () => {
       if (signal?.aborted) {
-        throw new DOMException('Syntéza zrušena.', 'AbortError');
+        throw new DOMException(zeMsg('Syntéza zrušena.', 'Synthesis aborted.'), 'AbortError');
       }
       if (!this.ready) {
         await this.init();
@@ -1096,12 +1242,24 @@ export class ZonosBrowserEngine {
       if (!res.ok) {
         let detail = `${res.status}`;
         try {
-          const errJson = await res.json();
-          detail = errJson.detail || JSON.stringify(errJson);
+          if (typeof res.text === 'function') {
+            const rawText = await res.text();
+            if (rawText) {
+              try {
+                const errJson = JSON.parse(rawText);
+                detail = errJson?.detail || JSON.stringify(errJson);
+              } catch {
+                detail = rawText;
+              }
+            }
+          } else if (typeof res.json === 'function') {
+            const errJson = await res.json();
+            detail = errJson?.detail || JSON.stringify(errJson);
+          }
         } catch {
-          detail = await res.text();
+          /* keep HTTP status code as detail */
         }
-        throw new Error(`ZONOS3 chyba (${res.status}): ${detail}`);
+        throw new Error(zeMsg(`ZONOS3 chyba (${res.status}): ${detail}`, `ZONOS3 error (${res.status}): ${detail}`));
       }
       const wavBuffer = await res.arrayBuffer();
       return { wavBuffer, warnings };

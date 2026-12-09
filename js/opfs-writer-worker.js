@@ -20,14 +20,27 @@ async function handleMessage(event) {
   const { id, type } = msg;
   try {
     if (type === 'open') {
-      rootDir = await navigator.storage.getDirectory();
-      activeFilename = msg.filename;
-      fileHandle = await rootDir.getFileHandle(activeFilename, { create: true });
-      if (typeof fileHandle.createSyncAccessHandle !== 'function') {
+      const dir = await navigator.storage.getDirectory();
+      const name = msg.filename;
+      const fh = await dir.getFileHandle(name, { create: true });
+      if (typeof fh.createSyncAccessHandle !== 'function') {
         throw new Error('OPFS createSyncAccessHandle is not supported.');
       }
-      accessHandle = await fileHandle.createSyncAccessHandle();
-      accessHandle.truncate(0);
+      const handle = await fh.createSyncAccessHandle();
+      try {
+        handle.truncate(0);
+      } catch (err) {
+        try {
+          handle.close();
+        } catch {
+          /* ignore */
+        }
+        throw err;
+      }
+      rootDir = dir;
+      activeFilename = name;
+      fileHandle = fh;
+      accessHandle = handle;
       writeOffset = 0;
       self.postMessage({ id, ok: true });
     } else if (type === 'write') {
@@ -47,6 +60,9 @@ async function handleMessage(event) {
         accessHandle.close();
         accessHandle = null;
       }
+      fileHandle = null;
+      activeFilename = null;
+      rootDir = null;
       self.postMessage({ id, ok: true });
     } else if (type === 'abort') {
       if (accessHandle) {
@@ -60,6 +76,9 @@ async function handleMessage(event) {
       if (rootDir && activeFilename) {
         await rootDir.removeEntry(activeFilename).catch(() => {});
       }
+      fileHandle = null;
+      activeFilename = null;
+      rootDir = null;
       self.postMessage({ id, ok: true });
     } else {
       throw new Error(`Unknown OPFS worker message: ${type}`);

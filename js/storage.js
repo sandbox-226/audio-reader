@@ -2,7 +2,7 @@
 // + Cache Storage & Persistent Storage inspection for ZONOS3-Mini WebGPU model shards.
 
 const DB_NAME = 'epub-zonos-reader-v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 export const APP_SHELL_CACHE_PREFIX = 'epub-zonos-shell-';
 export const ZONOS_MODEL_CACHE_PREFIX = 'zonos3-web-models-';
 export const ZONOS_ACTIVE_MODEL_CACHE = 'zonos3-web-models-v6';
@@ -47,6 +47,9 @@ function openDb() {
         const books = db.createObjectStore('books', { keyPath: 'id' });
         books.createIndex('updatedAt', 'updatedAt', { unique: false });
       }
+      if (!db.objectStoreNames.contains('book_blobs')) {
+        db.createObjectStore('book_blobs', { keyPath: 'id' });
+      }
       if (!db.objectStoreNames.contains('book_progress')) {
         db.createObjectStore('book_progress', { keyPath: 'id' });
       }
@@ -68,6 +71,41 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains('settings')) {
         db.createObjectStore('settings', { keyPath: 'key' });
+      }
+      // One-time v1..v3 -> v4 migration: move epubBytes/coverDataUrl out of 'books' into 'book_blobs'
+      try {
+        const upgTx = req.transaction;
+        if (
+          upgTx &&
+          typeof upgTx.objectStore === 'function' &&
+          db.objectStoreNames.contains('books') &&
+          db.objectStoreNames.contains('book_blobs')
+        ) {
+          const booksStore = upgTx.objectStore('books');
+          const blobsStore = upgTx.objectStore('book_blobs');
+          if (typeof booksStore.openCursor === 'function') {
+            const migReq = booksStore.openCursor();
+            migReq.onsuccess = () => {
+              const cursor = migReq.result;
+              if (!cursor) return;
+              const val = cursor.value;
+              if (val && ('epubBytes' in val || 'coverDataUrl' in val)) {
+                const { epubBytes = null, coverDataUrl = null, ...metaOnly } = val;
+                if (val.id !== undefined) {
+                  blobsStore.put({ id: val.id, epubBytes, coverDataUrl });
+                }
+                if (typeof cursor.update === 'function') {
+                  cursor.update(metaOnly);
+                } else {
+                  booksStore.put(metaOnly);
+                }
+              }
+              cursor.continue();
+            };
+          }
+        }
+      } catch {
+        /* ignore migration in minimal test mocks */
       }
     };
     req.onsuccess = () => {
@@ -148,26 +186,68 @@ function hasProgressStore(db) {
   }
 }
 
-export async function saveBookRecord(record) {
-  const now = new Date().toISOString();
-  const full = {
-    ...record,
-    updatedAt: now,
-    addedAt: record.addedAt || now,
-  };
-  await txReq('books', 'readwrite', (s) => s.put(full));
-  const db = await openDb();
-  if (hasProgressStore(db)) {
-    await txReq('book_progress', 'readwrite', (s) =>
-      s.put({
-        id: full.id,
-        currentChapter: full.currentChapter || 0,
-        currentChunk: full.currentChunk || 0,
-        updatedAt: now,
-      })
-    ).catch(() => {});
+function hasBookBlobsStore(db) {
+  try {
+    return Boolean(db.objectStoreNames?.contains?.('book_blobs'));
+  } catch {
+    return false;
   }
-  return full;
+}
+
+export async function saveBookRecord(record) {
+  const db = await openDb();
+  const useBlobs = hasBookBlobsStore(db);
+  const useProgress = hasProgressStore(db);
+  const now = new Date().toISOString();
+  const stores = ['books'];
+  if (useBlobs) stores.push('book_blobs');
+  if (useProgress) stores.push('book_progress');
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, 'readwrite');
+    const booksStore = tx.objectStore('books');
+    const blobsStore = useBlobs ? tx.objectStore('book_blobs') : null;
+    const progStore = useProgress ? tx.objectStore('book_progress') : null;
+    let fullResult = null;
+
+    const writeAll = (addedAt) => {
+      const full = {
+        ...record,
+        updatedAt: now,
+        addedAt: addedAt || now,
+      };
+      fullResult = full;
+      if (blobsStore) {
+        const { epubBytes = null, coverDataUrl = null, ...metaOnly } = full;
+        booksStore.put(metaOnly);
+        blobsStore.put({ id: full.id, epubBytes, coverDataUrl });
+      } else {
+        booksStore.put(full);
+      }
+      if (progStore) {
+        progStore.put({
+          id: full.id,
+          currentChapter: full.currentChapter || 0,
+          currentChunk: full.currentChunk || 0,
+          updatedAt: now,
+        });
+      }
+    };
+
+    if (record.addedAt) {
+      writeAll(record.addedAt);
+    } else {
+      const existingReq = booksStore.get(record.id);
+      existingReq.onsuccess = () => {
+        writeAll(existingReq.result?.addedAt || now);
+      };
+      existingReq.onerror = () => reject(existingReq.error);
+    }
+
+    tx.oncomplete = () => resolve(fullResult);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+  });
 }
 
 export async function listBookSummaries() {
@@ -232,21 +312,62 @@ export async function listBookSummaries() {
 
 export async function getBookRecord(bookId) {
   const db = await openDb();
-  const rec = (await txReq('books', 'readonly', (s) => s.get(bookId))) || null;
-  if (!rec) return null;
-  if (hasProgressStore(db)) {
-    try {
-      const prog = await txReq('book_progress', 'readonly', (s) => s.get(bookId));
+  const useBlobs = hasBookBlobsStore(db);
+  const useProgress = hasProgressStore(db);
+  const stores = ['books'];
+  if (useBlobs) stores.push('book_blobs');
+  if (useProgress) stores.push('book_progress');
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, 'readonly');
+    let rec = null;
+    let blobRec = null;
+    let prog = null;
+
+    const bookReq = tx.objectStore('books').get(bookId);
+    bookReq.onsuccess = () => {
+      rec = bookReq.result ? { ...bookReq.result } : null;
+    };
+    bookReq.onerror = () => reject(bookReq.error);
+
+    if (useBlobs) {
+      const blobReq = tx.objectStore('book_blobs').get(bookId);
+      blobReq.onsuccess = () => {
+        blobRec = blobReq.result || null;
+      };
+      blobReq.onerror = () => reject(blobReq.error);
+    }
+    if (useProgress) {
+      const progReq = tx.objectStore('book_progress').get(bookId);
+      progReq.onsuccess = () => {
+        prog = progReq.result || null;
+      };
+      progReq.onerror = () => reject(progReq.error);
+    }
+
+    tx.oncomplete = () => {
+      if (!rec) {
+        resolve(null);
+        return;
+      }
+      if (blobRec) {
+        if (rec.epubBytes === undefined && blobRec.epubBytes !== undefined) {
+          rec.epubBytes = blobRec.epubBytes;
+        }
+        if (rec.coverDataUrl === undefined && blobRec.coverDataUrl !== undefined) {
+          rec.coverDataUrl = blobRec.coverDataUrl;
+        }
+      }
       if (prog && String(prog.updatedAt || '') >= String(rec.updatedAt || '')) {
         rec.currentChapter = prog.currentChapter ?? rec.currentChapter;
         rec.currentChunk = prog.currentChunk ?? rec.currentChunk;
         rec.updatedAt = prog.updatedAt || rec.updatedAt;
       }
-    } catch {
-      /* ignore */
-    }
-  }
-  return rec;
+      resolve(rec);
+    };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+  });
 }
 
 export async function updateBookProgress(bookId, chapterIndex, chunkIndex) {
@@ -285,11 +406,22 @@ export async function updateBookProgress(bookId, chapterIndex, chunkIndex) {
 }
 
 export async function deleteBookRecord(bookId) {
-  await txReq('books', 'readwrite', (s) => s.delete(bookId));
   const db = await openDb();
-  if (hasProgressStore(db)) {
-    await txReq('book_progress', 'readwrite', (s) => s.delete(bookId)).catch(() => {});
-  }
+  const useBlobs = hasBookBlobsStore(db);
+  const useProgress = hasProgressStore(db);
+  const stores = ['books'];
+  if (useBlobs) stores.push('book_blobs');
+  if (useProgress) stores.push('book_progress');
+
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, 'readwrite');
+    tx.objectStore('books').delete(bookId);
+    if (useBlobs) tx.objectStore('book_blobs').delete(bookId);
+    if (useProgress) tx.objectStore('book_progress').delete(bookId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+  });
   await clearBookAudioCache(bookId);
 }
 
@@ -598,8 +730,44 @@ async function ensureAudioCacheMetaSynced(db) {
   }
 }
 
-export async function getCachedChunkAudio(key) {
-  return (await txReq('audio_cache', 'readonly', (s) => s.get(key))) || null;
+export async function getCachedChunkAudio(key, { touch = true } = {}) {
+  const rec = (await txReq('audio_cache', 'readonly', (s) => s.get(key))) || null;
+  if (rec && touch) {
+    try {
+      const db = await openDb();
+      if (hasAudioCacheMetaStore(db)) {
+        await ensureAudioCacheMetaSynced(db);
+        const now = Date.now();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('audio_cache_meta', 'readwrite');
+          const metaStore = tx.objectStore('audio_cache_meta');
+          const getReq = metaStore.get(key);
+          getReq.onsuccess = () => {
+            const meta = getReq.result;
+            const prevAt = Number(meta?.createdAt) || 0;
+            if (!meta || Math.abs(now - prevAt) >= 1000) {
+              metaStore.put(
+                makeAudioCacheMetaEntry({
+                  key,
+                  bookId: meta?.bookId ?? rec.bookId,
+                  chapterIndex: meta?.chapterIndex ?? rec.chapterIndex,
+                  byteLength: meta ? getRecordByteLength(meta) : getRecordByteLength(rec),
+                  createdAt: now,
+                })
+              );
+            }
+          };
+          getReq.onerror = () => reject(getReq.error);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+        });
+      }
+    } catch {
+      /* best-effort LRU timestamp touch */
+    }
+  }
+  return rec;
 }
 
 export async function getAudioCacheStats() {
@@ -833,6 +1001,7 @@ export async function countChapterCachedChunks(bookId, chapterIndex, chunksOrCou
       keys.push(makeAudioCacheKey(bookId, chapterIndex, i, profileSig, th));
     }
   } else {
+    // Legacy count-only lookup without textHash (retained for backwards compatibility & unit tests)
     const total = Number(chunksOrCount) || 0;
     for (let i = 0; i < total; i++) {
       keys.push(makeAudioCacheKey(bookId, chapterIndex, i, profileSig));
@@ -1027,7 +1196,7 @@ export async function inspectModelDiskCache({ forceRefresh = false } = {}) {
 
     try {
       const keys = await caches.keys();
-      const modelCaches = keys.filter((k) => k.startsWith(ZONOS_MODEL_CACHE_PREFIX));
+      const modelCaches = keys.filter((k) => k === ZONOS_ACTIVE_MODEL_CACHE);
       let hasEncoder = false;
       let hasTeacher = false;
       for (const cname of modelCaches) {

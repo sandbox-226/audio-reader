@@ -230,6 +230,15 @@ body {
 .btn.ghost:hover:not(:disabled) {
   background: var(--accent-soft);
 }
+.btn.danger {
+  background: #dc2626;
+  color: #fff;
+  border-color: #dc2626;
+}
+.btn.danger:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
 .btn-sm {
   padding: 0.36rem 0.68rem;
   font-size: 0.84rem;
@@ -520,6 +529,17 @@ body {
 }
 .app-dialog.dialog-wide {
   width: min(860px, 95vw);
+}
+.app-dialog.dialog-confirm {
+  width: min(460px, 92vw);
+}
+.confirm-dialog-message {
+  margin: 0 0 0.5rem;
+  font-size: 0.94rem;
+  line-height: 1.5;
+}
+.confirm-dialog-footer {
+  justify-content: flex-end;
 }
 .app-dialog::backdrop {
   background: rgba(15, 23, 42, 0.62);

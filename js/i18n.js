@@ -13,6 +13,7 @@ export const TRANSLATIONS = {
     'app.headerTitle': 'EPUB Čtečka & ZONOS3 WebGPU',
     'app.versionTitle': 'Verze webové aplikace ({version})',
     'app.startErrorLog': 'Chyba při startu web-app:',
+    'app.actionFailed': 'Operace selhala: {msg}',
 
     // Topbar
     'topbar.toc': '☰ Kapitoly',
@@ -56,6 +57,7 @@ export const TRANSLATIONS = {
     // Reader Chapter
     'reader.kickerDefault': 'Kapitola 1',
     'reader.kicker': 'Kapitola {current} z {total}',
+    'reader.chapterFallback': 'Kapitola {num}',
     'reader.headingDefault': 'Název kapitoly',
     'reader.metaDefault': '0 slov',
     'reader.meta': '{words} slov · {chunks} hlasových bloků',
@@ -102,6 +104,10 @@ export const TRANSLATIONS = {
     'model.modelsUrlHint':
       'Při prvním načtení se stáhne ~1,0 GB (`backbone` + `zac`) přímo do trvalé diskové Cache Storage prohlížeče (`zonos3-web-models-v6`).',
     'model.remoteUrlLabel': 'Adresa běžícího ZONOS3-Mini serveru (např. Mac v LAN / Tailscale)',
+    'model.remotePrivacyNotice':
+      'Poznámka k soukromí: V režimu vzdáleného serveru se text knihy, nastavení i případný vzorek hlasu odesílají na zadanou adresu serveru.',
+    'model.remoteMixedContentWarn':
+      'Pozor: Stránka běží přes HTTPS a zadaná adresa používá nezabezpečené HTTP mimo localhost — prohlížeč může spojení zablokovat (Mixed Content). Použijte HTTPS (např. Tailscale HTTPS proxy) nebo 127.0.0.1.',
     'model.progressPreparing': 'Připravuji stahování…',
     'model.progressSourceFetch': 'stahování ze sítě: {fetched}, z diskové cache: {cached}',
     'model.progressSourceCache': 'načítání přímo z diskové cache prohlížeče ({cached})',
@@ -116,6 +122,10 @@ export const TRANSLATIONS = {
     'model.wakeLockLabel': 'Nevypínat automaticky obrazovku během generování (Wake Lock)',
     'model.initBtn': '⚡ Načíst / Připravit model ZONOS3-Mini',
     'model.clearCacheBtn': '🗑 Vymazat model z diskové cache',
+    'model.clearCacheBusy': 'Nelze vymazat cache modelu během probíhajícího načítání, přehrávání nebo syntézy.',
+    'model.confirmClearCacheTitle': 'Vymazat cache modelu (~1 GB)?',
+    'model.confirmClearCache':
+      'Opravdu chcete vymazat stažené váhy WebGPU modelu (~1 GB) z diskové cache prohlížeče? Při příštím použití bude nutné je znovu stáhnout.',
     'model.initSuccess': 'Model ZONOS3-Mini je připraven k syntéze!',
     'model.initFailed': 'Načtení modelu selhalo.',
     'model.cacheCleared': 'Disková cache modelu v prohlížeči byla vymazána.',
@@ -309,6 +319,11 @@ export const TRANSLATIONS = {
     'profiles.exportedPortableToast':
       'Exportován přenosný profil s předpočítaným hlasem (bez velkého WAV).',
     'profiles.resetPresetsToast': 'Profily i slovník obnoveny na výchozí hodnoty z projektu.',
+    'profiles.confirmResetPresetsTitle': 'Obnovit výchozí profily a slovník?',
+    'profiles.confirmResetPresets':
+      'Tato akce nevratně smaže všechny vaše vlastní a naklonované hlasové profily i vlastní pravidla slovníku a obnoví výchozí presety z projektu. (Předem si je můžete zálohovat přes Export JSON.)',
+    'profiles.confirmDeleteTitle': 'Smazat profil hlasu?',
+    'profiles.confirmDelete': 'Opravdu chcete trvale smazat hlasový profil „{name}“?',
 
     // Steering controls — Barva, výška a charakter hlasu
     'ctrl.pitch.pitch': 'Výška hlasu',
@@ -389,6 +404,7 @@ export const TRANSLATIONS = {
     'ctrlHint.emotions.confused': '0 ↔ + nejistý, tázavý tón',
 
     // Library Dialog & File Loading
+    'book.unknownAuthor': 'Neznámý autor',
     'library.title': 'Uložené EPUB knihy v prohlížeči',
     'library.desc':
       'Nahrané knihy i rozečtená pozice zůstávají uloženy lokálně v IndexedDB vašeho prohlížeče.',
@@ -401,9 +417,16 @@ export const TRANSLATIONS = {
     'library.bookMissing': 'Soubor knihy nebyl v databázi nalezen.',
     'library.bookDeleted': 'Kniha i její audio mezipaměť byly odstraněny.',
     'library.audioCacheCleared': 'Audio mezipaměť bloků byla vyčištěna.',
+    'library.confirmDeleteBookTitle': 'Smazat knihu z knihovny?',
+    'library.confirmDeleteBook':
+      'Opravdu chcete odstranit knihu „{title}“, její rozečtenou pozici i veškerou vygenerovanou MP3 audio cache této knihy?',
+    'library.confirmClearAudioTitle': 'Vyčistit audio cache?',
+    'library.confirmClearAudio':
+      'Opravdu chcete smazat všechny vygenerované MP3 bloky z mezipaměti prohlížeče? Knihy a profily zůstanou zachovány.',
     'epub.loading': 'Načítám knihu {filename}…',
     'epub.loaded': 'Kniha „{title}“ načtena ({chapters} kapitol).',
     'epub.loadFailed': 'Nepodařilo se načíst EPUB soubor.',
+    'epub.saveWarning': 'Kniha byla otevřena, ale nepodařilo se ji uložit do knihovny prohlížeče ({msg}).',
     'sw.newVersion': 'Byla stažena nová verze aplikace — projeví se po obnovení stránky.',
     'ptr.pull': 'Potáhněte dolů pro aktualizaci',
     'ptr.release': 'Pusťte pro načtení aktuální verze',
@@ -416,6 +439,10 @@ export const TRANSLATIONS = {
     'manual.loading': 'Načítám manuál…',
     'manual.loadFailed': 'Nepodařilo se načíst soubor manuálu.',
     'dialog.closeAria': 'Zavřít okno',
+    'confirm.defaultTitle': 'Potvrdit akci',
+    'confirm.cancelBtn': 'Zrušit',
+    'confirm.okBtn': 'Potvrdit',
+    'confirm.deleteBtn': 'Smazat',
   },
 
   en: {
@@ -423,6 +450,7 @@ export const TRANSLATIONS = {
     'app.headerTitle': 'EPUB Reader & ZONOS3 WebGPU',
     'app.versionTitle': 'Web app version ({version})',
     'app.startErrorLog': 'Error starting web-app:',
+    'app.actionFailed': 'Action failed: {msg}',
 
     // Topbar
     'topbar.toc': '☰ Chapters',
@@ -466,6 +494,7 @@ export const TRANSLATIONS = {
     // Reader Chapter
     'reader.kickerDefault': 'Chapter 1',
     'reader.kicker': 'Chapter {current} of {total}',
+    'reader.chapterFallback': 'Chapter {num}',
     'reader.headingDefault': 'Chapter title',
     'reader.metaDefault': '0 words',
     'reader.meta': '{words} words · {chunks} voice chunks',
@@ -512,6 +541,10 @@ export const TRANSLATIONS = {
     'model.modelsUrlHint':
       'On first load, ~1.0 GB (`backbone` + `zac`) is downloaded directly into persistent browser Cache Storage (`zonos3-web-models-v6`).',
     'model.remoteUrlLabel': 'Running ZONOS3-Mini server URL (e.g. Mac on LAN / Tailscale)',
+    'model.remotePrivacyNotice':
+      'Privacy note: In remote server mode, book text, profile settings, and any voice sample are sent to the configured server URL.',
+    'model.remoteMixedContentWarn':
+      'Warning: This page is served over HTTPS and the URL uses plain HTTP on a non-localhost host — browsers may block the connection (Mixed Content). Use HTTPS (e.g. Tailscale HTTPS proxy) or 127.0.0.1.',
     'model.progressPreparing': 'Preparing download…',
     'model.progressSourceFetch': 'downloading from network: {fetched}, from disk cache: {cached}',
     'model.progressSourceCache': 'loading directly from browser disk cache ({cached})',
@@ -526,6 +559,10 @@ export const TRANSLATIONS = {
     'model.wakeLockLabel': 'Keep screen awake while generating (Wake Lock)',
     'model.initBtn': '⚡ Load / Prepare ZONOS3-Mini Model',
     'model.clearCacheBtn': '🗑 Clear model from disk cache',
+    'model.clearCacheBusy': 'Cannot clear model cache while loading, playback, or synthesis is active.',
+    'model.confirmClearCacheTitle': 'Clear model cache (~1 GB)?',
+    'model.confirmClearCache':
+      'Are you sure you want to delete the downloaded WebGPU model weights (~1 GB) from browser disk cache? They will need to be downloaded again before next use.',
     'model.initSuccess': 'ZONOS3-Mini model is ready for synthesis!',
     'model.initFailed': 'Failed to load model.',
     'model.cacheCleared': 'Model disk cache in browser has been cleared.',
@@ -719,6 +756,11 @@ export const TRANSLATIONS = {
     'profiles.exportedPortableToast':
       'Exported portable profile with precomputed voice (without large WAV).',
     'profiles.resetPresetsToast': 'Profiles and dictionary restored to project defaults.',
+    'profiles.confirmResetPresetsTitle': 'Restore default profiles and dictionary?',
+    'profiles.confirmResetPresets':
+      'This will permanently delete all your custom and cloned voice profiles as well as custom dictionary rules, restoring project defaults. (You can back them up first via Export JSON.)',
+    'profiles.confirmDeleteTitle': 'Delete voice profile?',
+    'profiles.confirmDelete': 'Are you sure you want to permanently delete voice profile “{name}”?',
 
     // Steering controls — Voice timbre, pitch & character
     'ctrl.pitch.pitch': 'Voice pitch',
@@ -799,6 +841,7 @@ export const TRANSLATIONS = {
     'ctrlHint.emotions.confused': '0 ↔ + uncertain, questioning tone',
 
     // Library Dialog & File Loading
+    'book.unknownAuthor': 'Unknown author',
     'library.title': 'Saved EPUB Books in Browser',
     'library.desc':
       'Uploaded books and reading positions stay stored locally in your browser IndexedDB.',
@@ -811,9 +854,16 @@ export const TRANSLATIONS = {
     'library.bookMissing': 'Book file was not found in the database.',
     'library.bookDeleted': 'Book and its audio cache were removed.',
     'library.audioCacheCleared': 'Chunk audio cache has been cleared.',
+    'library.confirmDeleteBookTitle': 'Delete book from library?',
+    'library.confirmDeleteBook':
+      'Are you sure you want to remove “{title}”, its reading bookmark, and all cached MP3 audio for this book?',
+    'library.confirmClearAudioTitle': 'Clear audio cache?',
+    'library.confirmClearAudio':
+      'Are you sure you want to delete all generated MP3 chunks from browser cache? Books and voice profiles will be preserved.',
     'epub.loading': 'Loading book {filename}…',
     'epub.loaded': 'Book “{title}” loaded ({chapters} chapters).',
     'epub.loadFailed': 'Failed to load EPUB file.',
+    'epub.saveWarning': 'Book opened, but could not be saved to browser library ({msg}).',
     'sw.newVersion': 'A new version of the app was downloaded — reload the page to apply it.',
     'ptr.pull': 'Pull down to refresh',
     'ptr.release': 'Release to load latest version',
@@ -826,6 +876,10 @@ export const TRANSLATIONS = {
     'manual.loading': 'Loading manual…',
     'manual.loadFailed': 'Could not load the manual file.',
     'dialog.closeAria': 'Close dialog',
+    'confirm.defaultTitle': 'Confirm action',
+    'confirm.cancelBtn': 'Cancel',
+    'confirm.okBtn': 'Confirm',
+    'confirm.deleteBtn': 'Delete',
   },
 };
 
