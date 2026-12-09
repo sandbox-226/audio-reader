@@ -91,6 +91,10 @@ export const TRANSLATIONS = {
     'player.exportMp3Success': 'Kapitola uložena jako MP3.',
     'player.exportMp3Failed': 'Export kapitoly do MP3 selhal.',
     'player.exportMp3Interrupted': 'Export byl přerušen změnou kapitoly, profilu nebo knihy.',
+    'player.exportMp3ShareReadyTitle': 'MP3 kapitoly je připraveno',
+    'player.exportMp3ShareReadyMsg':
+      'Soubor „{filename}“ je hotový. Klepnutím otevřete systémovou nabídku sdílení pro uložení.',
+    'player.exportMp3ShareBtn': '📤 Sdílet / Uložit MP3',
     'player.bookEnded': 'Dočtena poslední kapitola knihy.',
 
     // Model & Disk Cache Dialog
@@ -528,6 +532,10 @@ export const TRANSLATIONS = {
     'player.exportMp3Success': 'Chapter saved as MP3.',
     'player.exportMp3Failed': 'Chapter MP3 export failed.',
     'player.exportMp3Interrupted': 'Export was interrupted because the chapter, profile, or book changed.',
+    'player.exportMp3ShareReadyTitle': 'Chapter MP3 is ready',
+    'player.exportMp3ShareReadyMsg':
+      '“{filename}” is ready. Tap below to open the system Share Sheet and save it.',
+    'player.exportMp3ShareBtn': '📤 Share / Save MP3',
     'player.bookEnded': 'Finished the last chapter of the book.',
 
     // Model & Disk Cache Dialog

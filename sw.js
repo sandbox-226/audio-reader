@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = '1.12';
+const APP_VERSION = '1.14';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const NETWORK_TIMEOUT_MS = 3500;
 const CRITICAL_SHELL_ASSETS = new Set([
@@ -145,8 +145,13 @@ self.addEventListener('fetch', (event) => {
     (await findCachedShellEntry(request, url)) ||
     new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
 
-  const networkPromise = networkFetch.then((res) => {
+  const networkPromise = networkFetch.then(async (res) => {
     clearTimer();
+    if (res.status >= 500) {
+      const cached = await findCachedShellEntry(request, url);
+      if (cached) return cached;
+      return res;
+    }
     if (res.status === 200 && res.type === 'basic') {
       const copy = res.clone();
       const key = request.mode === 'navigate' ? './index.html' : `${url.origin}${url.pathname}`;

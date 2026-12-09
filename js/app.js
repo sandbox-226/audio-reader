@@ -54,7 +54,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.12';
+const APP_VERSION = '1.14';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -643,7 +643,13 @@ async function confirmAction({ title = '', message = '', confirmLabel = '', dang
         dlg.showModal();
       } catch {
         cleanup();
-        resolve(true);
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+          resolve(Boolean(window.confirm(message || title)));
+        } else if (typeof confirm === 'function') {
+          resolve(Boolean(confirm(message || title)));
+        } else {
+          resolve(false);
+        }
       }
     });
   }
@@ -674,7 +680,9 @@ function updateRemotePrivacyBanner() {
     }
   }
   banner.className = isMixedHttp ? 'info-banner warn' : 'info-banner';
-  banner.textContent = isMixedHttp ? t('model.remoteMixedContentWarn') : t('model.remotePrivacyNotice');
+  banner.textContent = isMixedHttp
+    ? `${t('model.remotePrivacyNotice')} ${t('model.remoteMixedContentWarn')}`
+    : t('model.remotePrivacyNotice');
 }
 
 function getActiveProfile() {
@@ -1294,6 +1302,7 @@ async function openParsedBook(
   state.chapterIndex = Math.max(0, Math.min(initialChapter, bookObj.chapters.length - 1));
   state.activeChunkIndex = Math.max(0, initialChunk);
 
+  let shouldPersistLastBookId = !saveToDb;
   if (saveToDb && epubBuffer) {
     const bookRecordPayload = {
       id: bookObj.id,
@@ -1310,6 +1319,7 @@ async function openParsedBook(
     };
     try {
       await saveBookRecord(bookRecordPayload);
+      shouldPersistLastBookId = true;
     } catch (err) {
       let savedAfterPrune = false;
       if (err?.name === 'QuotaExceededError') {
@@ -1322,6 +1332,7 @@ async function openParsedBook(
         try {
           await saveBookRecord(bookRecordPayload);
           savedAfterPrune = true;
+          shouldPersistLastBookId = true;
         } catch (retryErr) {
           err = retryErr;
         }
@@ -1332,7 +1343,9 @@ async function openParsedBook(
       }
     }
   }
-  await setSetting('lastBookId', bookObj.id).catch(() => {});
+  if (shouldPersistLastBookId) {
+    await setSetting('lastBookId', bookObj.id).catch(() => {});
+  }
 
   $('#book-header-title').textContent = bookObj.title;
   $('#empty-reader-state').hidden = true;
@@ -2643,7 +2656,7 @@ async function handleEpubFile(file) {
     const parsed = await parseEpubBuffer(buf, file.name);
     parsed.id = `book-${hash}`;
 
-    const existing = await getBookRecord(parsed.id);
+    const existing = await getBookRecord(parsed.id, { includeBlobs: false });
     await openParsedBook(parsed, {
       saveToDb: true,
       epubBuffer: buf,
@@ -3174,6 +3187,7 @@ async function init() {
       const downloadFilename = `${String(snapChapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
 
       let sharedViaOs = false;
+      let shareNeedsUserGesture = false;
       if (
         isIOSLike() &&
         typeof navigator?.share === 'function' &&
@@ -3192,6 +3206,36 @@ async function init() {
             await refreshChapterCacheBadge();
             return;
           }
+          if (shareErr?.name === 'NotAllowedError') {
+            shareNeedsUserGesture = true;
+          }
+        }
+      }
+
+      if (!sharedViaOs && shareNeedsUserGesture) {
+        const confirmedShare = await confirmAction({
+          title: t('player.exportMp3ShareReadyTitle'),
+          message: t('player.exportMp3ShareReadyMsg', { filename: downloadFilename }),
+          confirmLabel: t('player.exportMp3ShareBtn'),
+          danger: false,
+        });
+        if (!confirmedShare) {
+          await releaseActiveExport();
+          await refreshChapterCacheBadge();
+          return;
+        }
+        try {
+          const shareFile = new File([file], downloadFilename, { type: 'audio/mpeg' });
+          if (navigator.canShare({ files: [shareFile] })) {
+            await navigator.share({ files: [shareFile], title: downloadFilename });
+            sharedViaOs = true;
+          }
+        } catch (retryErr) {
+          if (retryErr?.name === 'AbortError') {
+            await releaseActiveExport();
+            await refreshChapterCacheBadge();
+            return;
+          }
         }
       }
 
@@ -3202,13 +3246,13 @@ async function init() {
         a.href = url;
         a.download = downloadFilename;
         a.click();
-        activeExportCleanupTimer = setTimeout(() => {
-          releaseActiveExport();
-        }, 15 * 60_000);
-        activeExportCleanupTimer?.unref?.();
-      } else {
-        await releaseActiveExport();
       }
+      // Keep the OPFS temp file alive for 15 minutes across both Share Sheet and <a download> flows
+      // so iOS target apps or background downloads finish reading before cleanup.
+      activeExportCleanupTimer = setTimeout(() => {
+        releaseActiveExport();
+      }, 15 * 60_000);
+      activeExportCleanupTimer?.unref?.();
       await refreshChapterCacheBadge();
       toast(t('player.exportMp3Success'), 'ok');
     } catch (err) {
@@ -3364,15 +3408,18 @@ async function init() {
     }
   });
 
-  $('#btn-clear-model-cache').addEventListener('click', async () => {
-    if (
+  const isModelCacheClearBlocked = () =>
+    Boolean(
       zonos.loading ||
-      player?.playing ||
-      player?.synthesizing ||
-      player?.prebufferingChapter ||
-      state.precomputing ||
-      state.exporting
-    ) {
+        player?.playing ||
+        player?.synthesizing ||
+        player?.prebufferingChapter ||
+        state.precomputing ||
+        state.exporting
+    );
+
+  $('#btn-clear-model-cache').addEventListener('click', async () => {
+    if (isModelCacheClearBlocked()) {
       toast(t('model.clearCacheBusy'), 'error');
       return;
     }
@@ -3382,11 +3429,15 @@ async function init() {
       confirmLabel: t('confirm.deleteBtn'),
     });
     if (!ok) return;
+    if (isModelCacheClearBlocked()) {
+      toast(t('model.clearCacheBusy'), 'error');
+      return;
+    }
     try {
-      const removed = await clearModelDiskCache();
-      if (zonos.mode === 'webgpu' && zonos.ready) {
+      if (zonos.mode === 'webgpu' && typeof zonos.disposeWebGpu === 'function') {
         zonos.disposeWebGpu();
       }
+      const removed = await clearModelDiskCache();
       await refreshModelModalStats({ forceRefresh: true });
       toast(removed ? t('model.cacheCleared') : t('model.cacheAlreadyEmpty'));
     } catch (err) {

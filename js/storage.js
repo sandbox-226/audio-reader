@@ -310,9 +310,9 @@ export async function listBookSummaries() {
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 }
 
-export async function getBookRecord(bookId) {
+export async function getBookRecord(bookId, { includeBlobs = true } = {}) {
   const db = await openDb();
-  const useBlobs = hasBookBlobsStore(db);
+  const useBlobs = includeBlobs && hasBookBlobsStore(db);
   const useProgress = hasProgressStore(db);
   const stores = ['books'];
   if (useBlobs) stores.push('book_blobs');
@@ -736,14 +736,21 @@ export async function getCachedChunkAudio(key, { touch = true } = {}) {
     try {
       const db = await openDb();
       if (hasAudioCacheMetaStore(db)) {
+        const genBeforeTouch = _audioCacheGeneration;
         await ensureAudioCacheMetaSynced(db);
         const now = Date.now();
         await new Promise((resolve, reject) => {
-          const tx = db.transaction('audio_cache_meta', 'readwrite');
+          const tx = db.transaction(['audio_cache', 'audio_cache_meta'], 'readwrite');
+          const audioStore = tx.objectStore('audio_cache');
           const metaStore = tx.objectStore('audio_cache_meta');
-          const getReq = metaStore.get(key);
-          getReq.onsuccess = () => {
-            const meta = getReq.result;
+          let hasAudioCheck = false;
+          let stillPresent = false;
+          let hasMeta = false;
+          let meta = null;
+
+          const tryTouch = () => {
+            if (!hasAudioCheck || !hasMeta || !stillPresent) return;
+            if (_audioCacheGeneration !== genBeforeTouch) return;
             const prevAt = Number(meta?.createdAt) || 0;
             if (!meta || Math.abs(now - prevAt) >= 1000) {
               metaStore.put(
@@ -757,7 +764,24 @@ export async function getCachedChunkAudio(key, { touch = true } = {}) {
               );
             }
           };
+
+          const checkReq =
+            typeof audioStore.getKey === 'function' ? audioStore.getKey(key) : audioStore.get(key);
+          checkReq.onsuccess = () => {
+            stillPresent = checkReq.result !== undefined && checkReq.result !== null;
+            hasAudioCheck = true;
+            tryTouch();
+          };
+          checkReq.onerror = () => reject(checkReq.error);
+
+          const getReq = metaStore.get(key);
+          getReq.onsuccess = () => {
+            meta = getReq.result || null;
+            hasMeta = true;
+            tryTouch();
+          };
           getReq.onerror = () => reject(getReq.error);
+
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
           tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));

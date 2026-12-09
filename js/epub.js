@@ -441,13 +441,58 @@ function extractChapterBlocks(xhtmlText) {
       el.remove();
     }
   }
-  for (const br of Array.from(allByLocalName(body, 'br'))) {
-    br.parentNode?.replaceChild(doc.createTextNode(' '), br);
+
+  // Distinguish single <br> (line break -> space) from consecutive <br><br> (paragraph break)
+  const PARA_BREAK = '\uE000';
+  const brList = Array.from(allByLocalName(body, 'br'));
+  const brSet = new Set(brList);
+  const consumedBr = new Set();
+  for (const br of brList) {
+    if (consumedBr.has(br) || !br.parentNode) continue;
+    const siblings = br.parentNode.childNodes || [];
+    const startIdx = Array.prototype.indexOf.call(siblings, br);
+    const run = [br];
+    if (startIdx >= 0) {
+      for (let j = startIdx + 1; j < siblings.length; j++) {
+        const sib = siblings[j];
+        if (sib.nodeType === 3 || sib.nodeType === 4) {
+          if (!/^\s*$/.test(sib.nodeValue || '')) break;
+        } else if (sib.nodeType === 8) {
+          // ignore XML comments between consecutive <br> tags
+        } else if (sib.nodeType === 1 && brSet.has(sib)) {
+          run.push(sib);
+        } else {
+          break;
+        }
+      }
+    }
+    if (run.length >= 2) {
+      br.parentNode.replaceChild(doc.createTextNode(PARA_BREAK), br);
+      for (let k = 1; k < run.length; k++) {
+        consumedBr.add(run[k]);
+        run[k].parentNode?.replaceChild(doc.createTextNode(''), run[k]);
+      }
+    } else {
+      br.parentNode.replaceChild(doc.createTextNode(' '), br);
+    }
   }
 
   const blocks = [];
   let firstHeading = '';
   const nestedBlockMemo = new WeakMap();
+  const nestedSemanticMemo = new WeakMap();
+
+  function pushBlocks(rawText, { type = 'p', tag = 'p', splitOnBlankLines = false } = {}) {
+    const raw = String(rawText || '');
+    if (!raw) return;
+    for (const seg of raw.split(PARA_BREAK)) {
+      const parts = splitOnBlankLines ? seg.split(/\r?\n[ \t\r]*\n+/) : [seg];
+      for (const part of parts) {
+        const text = cleanText(part);
+        if (text) blocks.push({ type, tag, text });
+      }
+    }
+  }
 
   function hasNestedBlock(el) {
     if (nestedBlockMemo.has(el)) return nestedBlockMemo.get(el);
@@ -464,37 +509,79 @@ function extractChapterBlocks(xhtmlText) {
     return found;
   }
 
+  function hasNestedSemanticBlock(el) {
+    if (nestedSemanticMemo.has(el)) return nestedSemanticMemo.get(el);
+    let found = false;
+    for (const child of el.children) {
+      const ln = (child.localName || '').toLowerCase();
+      if (SKIP_TAGS.has(ln)) continue;
+      if (BLOCK_TAGS.has(ln) || STRUCTURAL_CONTAINER_TAGS.has(ln) || hasNestedSemanticBlock(child)) {
+        found = true;
+        break;
+      }
+    }
+    nestedSemanticMemo.set(el, found);
+    return found;
+  }
+
+  function extractHeadingText(node) {
+    const parts = [];
+    const collect = (n) => {
+      for (const child of n.childNodes || []) {
+        if (child.nodeType === 3 || child.nodeType === 4) {
+          if (child.nodeValue) parts.push(child.nodeValue);
+        } else if (child.nodeType === 1) {
+          const ctag = (child.localName || '').toLowerCase();
+          if (SKIP_TAGS.has(ctag)) continue;
+          if (LEAF_CONTAINER_TAGS.has(ctag)) {
+            parts.push(' ');
+            collect(child);
+            parts.push(' ');
+          } else {
+            collect(child);
+          }
+        }
+      }
+    };
+    collect(node);
+    return cleanText(parts.join('').replaceAll(PARA_BREAK, ' '));
+  }
+
   function walk(node) {
     if (!node || node.nodeType !== 1) return;
     const tag = (node.localName || '').toLowerCase();
     if (SKIP_TAGS.has(tag)) return;
 
-    if (BLOCK_TAGS.has(tag) && !hasNestedBlock(node)) {
-      const text = cleanText(node.textContent);
+    const isHeading = /^h[1-6]$/.test(tag);
+    if (isHeading && !hasNestedSemanticBlock(node)) {
+      const text = extractHeadingText(node);
       if (text) {
-        const isHeading = /^h[1-6]$/.test(tag);
-        if (isHeading && !firstHeading) firstHeading = text;
-        blocks.push({
-          type: isHeading ? 'heading' : tag === 'blockquote' ? 'quote' : 'p',
-          tag,
-          text,
-        });
+        if (!firstHeading) firstHeading = text;
+        blocks.push({ type: 'heading', tag, text });
       }
       return;
     }
 
+    if (BLOCK_TAGS.has(tag) && !hasNestedBlock(node)) {
+      pushBlocks(node.textContent, {
+        type: tag === 'blockquote' ? 'quote' : 'p',
+        tag,
+        splitOnBlankLines: false,
+      });
+      return;
+    }
+
     if (LEAF_CONTAINER_TAGS.has(tag) && !hasNestedBlock(node)) {
-      const text = cleanText(node.textContent);
-      if (text) blocks.push({ type: 'p', tag: 'p', text });
+      pushBlocks(node.textContent, { type: 'p', tag: 'p', splitOnBlankLines: true });
       return;
     }
 
     let inlineParts = [];
     const flushInline = () => {
       if (!inlineParts.length) return;
-      const text = cleanText(inlineParts.join(''));
+      const joined = inlineParts.join('');
       inlineParts = [];
-      if (text) blocks.push({ type: 'p', tag: 'p', text });
+      pushBlocks(joined, { type: 'p', tag: 'p', splitOnBlankLines: true });
     };
 
     for (const child of node.childNodes || []) {
@@ -520,18 +607,6 @@ function extractChapterBlocks(xhtmlText) {
   }
 
   walk(body);
-
-  // Fallback if book uses plain text / <br> inside <body> without <p> tags
-  if (!blocks.length) {
-    const rawLines = (body.textContent || '')
-      .split(/\n{2,}/)
-      .map((s) => cleanText(s))
-      .filter(Boolean);
-    for (const line of rawLines) {
-      blocks.push({ type: 'p', tag: 'p', text: line });
-    }
-  }
-
   return { heading: firstHeading, blocks };
 }
 

@@ -117,8 +117,19 @@
     "case_sensitive": false,
     "language": "cs",
     "stage": "before_norm",
-    "enabled": true,
+    "enabled": false,
     "note": "Rozbije anglický BPE token 'major' na české slabiky"
+  },
+  {
+    "id": "dict-4a43bda2",
+    "pattern": "major",
+    "replacement": "majorr",
+    "match_type": "word",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Česká výslovnost slova major (zdvojené r brání anglickému čtení bez pomlkové pauzy)"
   },
   {
     "id": "dict-default-cs-sever",
@@ -295,5 +306,49 @@
     "stage": "before_norm",
     "enabled": true,
     "note": "Kořen slova (SuperBPE 'prot'+'iv' mění ti->ty): přepíše protivník, protivníka, protivníci, protivnice, protivný na 'proti vn…'. Test: „Protivník musí střílet tam, kde byste měli být.“"
+  },
+  {
+    "id": "dict-2a386649",
+    "pattern": "clon",
+    "replacement": "cclon",
+    "match_type": "prefix",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Kořen slova: clona, clony, clonit… → cclon… (brání anglickému čtení počátečního cl)"
+  },
+  {
+    "id": "dict-2ef081ee",
+    "pattern": "flotil",
+    "replacement": "flotyl",
+    "match_type": "prefix",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Kořen slova: flotila, flotily, flotilní… → flotyl… (tvrdá výslovnost ty místo ťi)"
+  },
+  {
+    "id": "dict-5421a452",
+    "pattern": "(?<![\\p{L}\\p{N}_])Eric(?![hkHK])",
+    "replacement": "Erik",
+    "match_type": "regex",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Česká výslovnost jména Eric a jeho tvarů (Eric, Erica, Ericem, Ericovi… → Erik…; chrání Erich a Erick)"
+  },
+  {
+    "id": "dict-631c10ef",
+    "pattern": "couv",
+    "replacement": "co uv",
+    "match_type": "prefix",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Kořen slova: couvat, couvl, couvnout… → co uvat… (brání anglickému čtení cou)"
   }
 ]

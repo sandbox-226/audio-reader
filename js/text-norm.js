@@ -491,7 +491,7 @@ function isDisjointLinearQuantifiedGroup(innerBody, caseSensitive) {
   if (wsMatch) {
     const tail = body.slice(wsMatch[0].length);
     if (
-      /^(?:\\S|\[\^[^\]]*\\s[^\]]*\]|\\p\{L(?:[ultmo])?\}|\\p\{N\}|\\w|\[(?:\\p\{L(?:[ultmo])?\}|\\p\{N\}|\\w|[A-Za-zÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž-])+\])(?:[*+?]?|\{\d+(?:,\d*)?\})$/.test(
+      /^(?:\\S|\[\^[^\]]*\\s[^\]]*\]|\\p\{L(?:[ultmo])?\}|\\p\{N\}|\\w|\[(?:\\p\{L(?:[ultmo])?\}|\\p\{N\}|\\w|[A-Za-zÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž-])+\])(?:\+|\{[1-9]\d*(?:,\d*)?\})?$/.test(
         tail
       )
     ) {
@@ -562,8 +562,8 @@ function isDisjointLiteralAlternation(branches, caseSensitive) {
       if (ch === '\\') {
         if (i + 1 >= br.length) return false;
         const next = br[i + 1];
-        // Reject character class escapes like \w, \d, \s, \p{...}, \b, \1..9
-        if ('wWdDsSpPbB0123456789k'.includes(next)) return false;
+        // Reject character class, hex/unicode/control, and backreference escapes like \w, \d, \s, \p{...}, \x.., \u...., \b, \1..9
+        if ('wWdDsSpPbB0123456789kxXuUc'.includes(next)) return false;
         if (firstChar === null) firstChar = next;
         i += 1;
         continue;
@@ -577,6 +577,41 @@ function isDisjointLiteralAlternation(branches, caseSensitive) {
     firstChars.add(key);
   }
   return true;
+}
+
+function hasOverlappingAlternation(body, caseSensitive) {
+  const topBranches = splitTopLevelAlternation(body);
+  if (topBranches && !isDisjointLiteralAlternation(topBranches, caseSensitive)) {
+    return true;
+  }
+  const subStack = [];
+  let inCls = false;
+  for (let k = 0; k < body.length; k++) {
+    const ch = body[k];
+    if (ch === '\\' && k + 1 < body.length) {
+      k += 1;
+      continue;
+    }
+    if (ch === '[' && !inCls) {
+      inCls = true;
+    } else if (ch === ']' && inCls) {
+      inCls = false;
+    } else if (!inCls) {
+      if (ch === '(') {
+        subStack.push(k);
+      } else if (ch === ')' && subStack.length) {
+        const subStart = subStack.pop();
+        const rawSub = body.slice(subStart + 1, k);
+        if (/^\?(?:<?[=!])/.test(rawSub)) continue;
+        const subInner = rawSub.replace(/^\?(?:<[A-Za-z0-9_]+>|[a-zA-Z-]*:)/, '');
+        const subBranches = splitTopLevelAlternation(subInner);
+        if (subBranches && !isDisjointLiteralAlternation(subBranches, caseSensitive)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 export function validateSafeRegexPattern(pattern, caseSensitive = false) {
@@ -622,9 +657,8 @@ export function validateSafeRegexPattern(pattern, caseSensitive = false) {
         const start = stack.pop();
         const rest = src.slice(i + 1);
         if (/^(?:[+*]|\{\d+,)/.test(rest)) {
-          const inner = src.slice(start + 1, i).replace(/^\?[a-zA-Z-]*:/, '');
-          const branches = splitTopLevelAlternation(inner);
-          if (branches && !isDisjointLiteralAlternation(branches, caseSensitive)) {
+          const inner = src.slice(start + 1, i).replace(/^\?(?:<[A-Za-z0-9_]+>|[a-zA-Z-]*:)/, '');
+          if (hasOverlappingAlternation(inner, caseSensitive)) {
             throw new Error(
               tnMsg(
                 `Regulární výraz "${src}" obsahuje překrývající se alternaci pod kvantifikátorem (riziko ReDoS).`,
@@ -634,19 +668,38 @@ export function validateSafeRegexPattern(pattern, caseSensitive = false) {
           }
           let hasInnerQuant = false;
           let innerCls = false;
+          let prevOpenParen = false;
           for (let j = 0; j < inner.length; j++) {
             const c2 = inner[j];
             if (c2 === '\\' && j + 1 < inner.length) {
+              prevOpenParen = false;
               j += 1;
               continue;
             }
             if (c2 === '[' && !innerCls) {
               innerCls = true;
+              prevOpenParen = false;
             } else if (c2 === ']' && innerCls) {
               innerCls = false;
-            } else if (!innerCls && (c2 === '+' || c2 === '*' || (c2 === '{' && /^\{\d+,/.test(inner.slice(j))))) {
-              hasInnerQuant = true;
-              break;
+              prevOpenParen = false;
+            } else if (!innerCls) {
+              if (c2 === '(') {
+                prevOpenParen = true;
+                continue;
+              }
+              const isQuestionQuant = c2 === '?' && !prevOpenParen;
+              prevOpenParen = false;
+              if (
+                c2 === '+' ||
+                c2 === '*' ||
+                isQuestionQuant ||
+                (c2 === '{' && /^\{\d+,/.test(inner.slice(j)))
+              ) {
+                hasInnerQuant = true;
+                break;
+              }
+            } else {
+              prevOpenParen = false;
             }
           }
           if (hasInnerQuant && !isDisjointLinearQuantifiedGroup(inner, caseSensitive)) {
