@@ -44,6 +44,7 @@ import {
   serializeDictionaryForExport,
   SUPPORTED_UI_LANGUAGES,
   validateSafeRegexPattern,
+  verifyChapterChunkWordIntegrity,
 } from './text-norm.js';
 import {
   computeProfileSignature,
@@ -54,7 +55,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.14';
+const APP_VERSION = '1.15';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -418,7 +419,7 @@ const DEFAULT_PROFILE_PARAMS = {
   repetition_window: 96,
   speaker_cfg_scale: 1.0,
   seed: null,
-  laci: false,
+  laci: true,
   min_chunk_words: 48,
   max_chunk_chars: 680,
   sentence_pause_ms: 250,
@@ -471,7 +472,7 @@ function sanitizeReferenceCodes(rawCodes) {
 
 function sanitizeImportedProfile(rawItem) {
   const item = { ...rawItem };
-  const laci = Boolean(item.laci);
+  const laci = item.laci === undefined ? DEFAULT_PROFILE_PARAMS.laci : Boolean(item.laci);
   item.laci = laci;
   item.conditioning_mode =
     item.conditioning_mode === 'embedding' || item.conditioning_mode === 'reference'
@@ -1446,6 +1447,19 @@ async function renderActiveChapter({
   const profile = getActiveProfile();
 
   state.chunks = buildChapterChunks(chapter.blocks, profile, state.dictionary, book.language);
+  if (typeof verifyChapterChunkWordIntegrity === 'function') {
+    const integrity = verifyChapterChunkWordIntegrity(chapter.blocks, state.chunks);
+    if (!integrity.ok) {
+      console.warn('Chapter chunk word-count mismatch detected:', integrity);
+      toast(
+        t('reader.wordIntegrityWarn', {
+          sent: integrity.chunkRawWords,
+          selected: integrity.selectedWords,
+        }),
+        'error'
+      );
+    }
+  }
 
   // Map each blockIndex -> first chunkIndex containing it
   const blockToChunk = new Map();
@@ -4011,9 +4025,11 @@ async function init() {
     btn.disabled = true;
     btn.textContent = t('profiles.testGenerating');
     try {
+      const expectedWordCount = normalized.trim().split(/\s+/).filter(Boolean).length;
       const { wavBuffer, warnings } = await zonos.synthesizeWav(normalized, draft, {
         bookLanguage: draft.language,
         signal: ctrl?.signal || null,
+        expectedWordCount,
       });
       if (ctrl?.signal?.aborted || !$('#dialog-profiles')?.open) {
         return;

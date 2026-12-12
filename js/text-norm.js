@@ -1029,8 +1029,17 @@ export function normalizeTextForTts(text, { language = 'cs', useTextNorm = true,
 }
 
 // ------------------------------------------------------------------ Smart Audiobook Chunking
-function countWords(s) {
-  return s ? s.trim().split(/\s+/).filter(Boolean).length : 0;
+function cleanSourceText(text) {
+  return String(text || '')
+    .replace(/\u00ad/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function countWords(s) {
+  return s ? String(s).trim().split(/\s+/).filter(Boolean).length : 0;
 }
 
 function ensureTerminalPunct(s) {
@@ -1040,7 +1049,7 @@ function ensureTerminalPunct(s) {
   return `${trimmed}.`;
 }
 
-function splitSentences(paragraphText) {
+export function splitSentences(paragraphText) {
   const cleaned = paragraphText.replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
   // Split after sentence-ending punctuation followed by whitespace and an uppercase/quote opener,
@@ -1103,6 +1112,72 @@ function splitLongPiece(text, maxChars) {
 }
 
 /**
+ * Verifies that every selected non-empty block and every raw source word is preserved 1:1
+ * across the generated TTS chunks without dropping sentences or words.
+ */
+export function verifyChapterChunkWordIntegrity(blocks, chunks) {
+  const blockList = Array.isArray(blocks) ? blocks : [];
+  const chunkList = Array.isArray(chunks) ? chunks : [];
+  let selectedWords = 0;
+  const nonEmptyBlockIndices = [];
+  blockList.forEach((b, idx) => {
+    const cleaned = cleanSourceText(b?.text);
+    const wc = countWords(cleaned);
+    if (wc > 0 || cleaned) {
+      nonEmptyBlockIndices.push(idx);
+    }
+    selectedWords += wc;
+  });
+
+  const coveredBlocks = new Set();
+  let chunkRawWords = 0;
+  let chunkNormalizedWords = 0;
+  for (const ck of chunkList) {
+    chunkRawWords += countWords(cleanSourceText(ck?.rawText));
+    chunkNormalizedWords += countWords(ck?.normalizedText);
+    for (const bIdx of ck?.blockIndices || []) {
+      coveredBlocks.add(bIdx);
+    }
+  }
+
+  const missingBlockIndices = nonEmptyBlockIndices.filter((idx) => !coveredBlocks.has(idx));
+  const ok = chunkRawWords === selectedWords && missingBlockIndices.length === 0;
+  return {
+    ok,
+    selectedWords,
+    chunkRawWords,
+    chunkNormalizedWords,
+    missingBlockIndices,
+  };
+}
+
+function splitUnitForNormalizedLimit(piece, maxChars, normOpts) {
+  const norm = normalizeTextForTts(piece, normOpts);
+  if (norm.length <= maxChars || countWords(piece) <= 1) {
+    return [piece];
+  }
+  const ratio = piece.length / Math.max(1, norm.length);
+  const targetRawMax = Math.max(60, Math.floor(maxChars * ratio * 0.9));
+  const subPieces = splitLongPiece(piece, targetRawMax);
+  if (subPieces.length > 1) {
+    const refined = [];
+    for (const sp of subPieces) {
+      if (normalizeTextForTts(sp, normOpts).length > maxChars && countWords(sp) > 1) {
+        const words = sp.split(/\s+/);
+        const mid = Math.ceil(words.length / 2);
+        refined.push(words.slice(0, mid).join(' '), words.slice(mid).join(' '));
+      } else {
+        refined.push(sp);
+      }
+    }
+    return refined.filter(Boolean);
+  }
+  const words = piece.split(/\s+/);
+  const mid = Math.ceil(words.length / 2);
+  return [words.slice(0, mid).join(' '), words.slice(mid).join(' ')].filter(Boolean);
+}
+
+/**
  * Splits chapter blocks into natural 48+ word TTS chunks while keeping an exact bidirectional map
  * between reader DOM block indices (`blockIndices`) and chunk indices!
  */
@@ -1119,15 +1194,18 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
 
   // Break each block into atomic sentence units tagged with blockIndex
   const units = [];
-  blocks.forEach((block, blockIndex) => {
-    const rawBlock = String(block.text || '').trim();
+  (Array.isArray(blocks) ? blocks : []).forEach((block, blockIndex) => {
+    const rawBlock = cleanSourceText(block?.text);
     if (!rawBlock) return;
     if (block.type === 'heading') {
-      units.push({
-        text: ensureTerminalPunct(rawBlock),
-        blockIndex,
-        endsBlock: true,
-        isHeading: true,
+      const headingPieces = splitUnitForNormalizedLimit(ensureTerminalPunct(rawBlock), maxChars, normOpts);
+      headingPieces.forEach((hp, idx) => {
+        units.push({
+          text: idx === headingPieces.length - 1 ? ensureTerminalPunct(hp) : hp,
+          blockIndex,
+          endsBlock: idx === headingPieces.length - 1,
+          isHeading: true,
+        });
       });
       return;
     }
@@ -1135,7 +1213,9 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
     const expanded = [];
     for (const s of sentences) {
       for (const piece of splitLongPiece(s, maxChars)) {
-        expanded.push(piece);
+        for (const bounded of splitUnitForNormalizedLimit(piece, maxChars, normOpts)) {
+          expanded.push(bounded);
+        }
       }
     }
     expanded.forEach((piece, idx) => {
@@ -1148,7 +1228,7 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
     });
   });
 
-  // Merge adjacent units until minWords is reached (without exceeding maxChars)
+  // Merge adjacent units until minWords is reached (without exceeding maxChars on raw OR normalized text)
   const rawChunks = [];
   let bufTexts = [];
   let bufBlocks = new Set();
@@ -1157,11 +1237,14 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
   const flush = () => {
     if (!bufTexts.length) return;
     const rawText = bufTexts.join(' ').replace(/\s+/g, ' ').trim();
-    const normalizedText = normalizeTextForTts(rawText, normOpts);
-    if (normalizedText) {
+    if (rawText) {
+      const normalized = normalizeTextForTts(rawText, normOpts);
+      // Never silently drop a non-empty chunk if normalization/dictionary stripped all characters
+      const normalizedText = normalized || rawText;
       rawChunks.push({
         index: rawChunks.length,
         rawText,
+        rawWordCount: countWords(rawText),
         normalizedText,
         wordCount: countWords(normalizedText),
         blockIndices: Array.from(bufBlocks),
@@ -1183,6 +1266,8 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
       flush();
     } else if (bufTexts.length > 0 && curWords >= minWords && !bufEndsBlock && candidate.length > maxChars * 0.85) {
       flush();
+    } else if (bufTexts.length > 0 && normalizeTextForTts(candidate, normOpts).length > maxChars) {
+      flush();
     }
 
     bufTexts.push(u.text);
@@ -1191,19 +1276,47 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
   }
   flush();
 
-  // Merge trailing tiny chunk if it fits into previous chunk
+  // Merge trailing tiny chunk if it fits into previous chunk without exceeding normalized limits
   if (rawChunks.length >= 2) {
     const last = rawChunks[rawChunks.length - 1];
     const prev = rawChunks[rawChunks.length - 2];
-    if (last.wordCount < Math.floor(minWords * 0.5) && prev.rawText.length + 1 + last.rawText.length <= maxChars + 120) {
-      const mergedRaw = `${prev.rawText} ${last.rawText}`;
-      prev.rawText = mergedRaw;
-      prev.normalizedText = normalizeTextForTts(mergedRaw, normOpts);
-      prev.wordCount = countWords(prev.normalizedText);
-      prev.blockIndices = Array.from(new Set([...prev.blockIndices, ...last.blockIndices]));
-      prev.endsParagraph = true;
-      rawChunks.pop();
+    const mergedRaw = `${prev.rawText} ${last.rawText}`;
+    const maxMergedChars = maxChars + (maxChars <= 1080 ? 120 : 0);
+    if (last.wordCount < Math.floor(minWords * 0.5) && mergedRaw.length <= maxMergedChars) {
+      const mergedNorm = normalizeTextForTts(mergedRaw, normOpts) || mergedRaw;
+      if (mergedNorm.length <= maxMergedChars) {
+        prev.rawText = mergedRaw;
+        prev.rawWordCount = countWords(mergedRaw);
+        prev.normalizedText = mergedNorm;
+        prev.wordCount = countWords(mergedNorm);
+        prev.blockIndices = Array.from(new Set([...prev.blockIndices, ...last.blockIndices]));
+        prev.endsParagraph = true;
+        rawChunks.pop();
+      }
     }
+  }
+
+  // Defensive lossless fallback if any word or non-empty block was ever lost
+  const integrity = verifyChapterChunkWordIntegrity(blocks, rawChunks);
+  if (!integrity.ok) {
+    const fallbackChunks = [];
+    (Array.isArray(blocks) ? blocks : []).forEach((block, blockIndex) => {
+      const rawBlock = cleanSourceText(block?.text);
+      if (!rawBlock) return;
+      for (const piece of splitLongPiece(ensureTerminalPunct(rawBlock), maxChars)) {
+        const norm = normalizeTextForTts(piece, normOpts) || piece;
+        fallbackChunks.push({
+          index: fallbackChunks.length,
+          rawText: piece,
+          rawWordCount: countWords(piece),
+          normalizedText: norm,
+          wordCount: countWords(norm),
+          blockIndices: [blockIndex],
+          endsParagraph: true,
+        });
+      }
+    });
+    return fallbackChunks;
   }
 
   return rawChunks;

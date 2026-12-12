@@ -64,6 +64,8 @@ export const TRANSLATIONS = {
     'reader.blockTitle': 'Kliknutím spustíte čtení od tohoto odstavce',
     'reader.prevChapter': '← Předchozí kapitola',
     'reader.nextChapter': 'Další kapitola →',
+    'reader.wordIntegrityWarn':
+      'Pozor: počet slov v blocích ({sent}) neodpovídá vybranému textu ({selected}).',
 
     // Player Bar
     'player.aria': 'Přehrávač předčítání',
@@ -505,6 +507,8 @@ export const TRANSLATIONS = {
     'reader.blockTitle': 'Click to start reading from this paragraph',
     'reader.prevChapter': '← Previous chapter',
     'reader.nextChapter': 'Next chapter →',
+    'reader.wordIntegrityWarn':
+      'Warning: chunked word count ({sent}) does not match selected text ({selected}).',
 
     // Player Bar
     'player.aria': 'Audiobook player',

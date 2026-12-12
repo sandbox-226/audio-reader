@@ -760,12 +760,29 @@ export class ZonosBrowserEngine {
     return runPromise;
   }
 
-  buildGeneratePayload(text, profile, bookLanguage = 'cs') {
+  buildGeneratePayload(text, profile, bookLanguage = 'cs', { expectedWordCount = null } = {}) {
+    const cleanText = String(text ?? '').trim();
+    if (!cleanText) {
+      throw new Error(zeMsg('Nelze odeslat prázdný text do modelu ZONOS3.', 'Cannot send empty text to ZONOS3 model.'));
+    }
+    const inputWords = countPayloadWords(cleanText);
+    if (expectedWordCount !== null && expectedWordCount !== undefined) {
+      const expectedNum = Number(expectedWordCount);
+      if (!Number.isFinite(expectedNum) || inputWords !== expectedNum) {
+        throw new Error(
+          zeMsg(
+            `Ochrana proti vynechání textu: počet slov pro LLM (${inputWords}) neodpovídá vybranému počtu slov (${expectedWordCount}).`,
+            `Text integrity guard: LLM word count (${inputWords}) does not match selected word count (${expectedWordCount}).`
+          )
+        );
+      }
+    }
+
     const zonosLang = resolveZonosLanguage(profile?.language || bookLanguage || 'cs');
     const warnings = [];
 
     const payload = {
-      text,
+      text: cleanText,
       stream: false,
       format: 'wav',
       language: zonosLang,
@@ -1221,10 +1238,82 @@ export class ZonosBrowserEngine {
     };
   }
 
+  async _requestGenerateWav(text, profile, bookLanguage, signal, expectedWordCount = null) {
+    const { payload, warnings } = this.buildGeneratePayload(text, profile, bookLanguage, {
+      expectedWordCount,
+    });
+    const sentWords = countPayloadWords(payload.text);
+    const expectedWords = countPayloadWords(text);
+    if (sentWords !== expectedWords) {
+      throw new Error(
+        zeMsg(
+          `Ochrana proti vynechání textu: počet slov v požadavku (${sentWords}) neodpovídá vstupu (${expectedWords}).`,
+          `Text integrity guard: payload word count (${sentWords}) does not match input (${expectedWords}).`
+        )
+      );
+    }
+    const res = await this._apiFetch('/v2/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      let detail = `${res.status}`;
+      try {
+        if (typeof res.text === 'function') {
+          const rawText = await res.text();
+          if (rawText) {
+            try {
+              const errJson = JSON.parse(rawText);
+              detail = errJson?.detail || JSON.stringify(errJson);
+            } catch {
+              detail = rawText;
+            }
+          }
+        } else if (typeof res.json === 'function') {
+          const errJson = await res.json();
+          detail = errJson?.detail || JSON.stringify(errJson);
+        }
+      } catch {
+        /* keep HTTP status code as detail */
+      }
+      throw new Error(zeMsg(`ZONOS3 chyba (${res.status}): ${detail}`, `ZONOS3 error (${res.status}): ${detail}`));
+    }
+    const wavBuffer = await res.arrayBuffer();
+    return { wavBuffer, warnings };
+  }
+
   /**
    * Queued synthesis call returning a raw 44.1 kHz 16-bit WAV ArrayBuffer.
+   * Enforces exact LLM word-count parity and guards against early-EOS / skipped-sentence truncation.
    */
-  synthesizeWav(text, profile, { bookLanguage = 'cs', signal = null } = {}) {
+  synthesizeWav(
+    text,
+    profile,
+    { bookLanguage = 'cs', signal = null, expectedWordCount = null, allowSkipRecovery = true } = {}
+  ) {
+    const cleanText = String(text ?? '').trim();
+    const inputWords = countPayloadWords(cleanText);
+    if (!cleanText || inputWords === 0) {
+      return Promise.reject(
+        new Error(zeMsg('Nelze syntetizovat prázdný text.', 'Cannot synthesize empty text.'))
+      );
+    }
+    if (expectedWordCount !== null && expectedWordCount !== undefined) {
+      const expectedNum = Number(expectedWordCount);
+      if (!Number.isFinite(expectedNum) || inputWords !== expectedNum) {
+        return Promise.reject(
+          new Error(
+            zeMsg(
+              `Ochrana proti vynechání textu: počet slov pro LLM (${inputWords}) neodpovídá vybranému počtu slov (${expectedWordCount}).`,
+              `Text integrity guard: LLM word count (${inputWords}) does not match selected word count (${expectedWordCount}).`
+            )
+          )
+        );
+      }
+    }
+
     const run = async () => {
       if (signal?.aborted) {
         throw new DOMException(zeMsg('Syntéza zrušena.', 'Synthesis aborted.'), 'AbortError');
@@ -1232,37 +1321,103 @@ export class ZonosBrowserEngine {
       if (!this.ready) {
         await this.init();
       }
-      const { payload, warnings } = this.buildGeneratePayload(text, profile, bookLanguage);
-      const res = await this._apiFetch('/v2/generate', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal,
-      });
-      if (!res.ok) {
-        let detail = `${res.status}`;
-        try {
-          if (typeof res.text === 'function') {
-            const rawText = await res.text();
-            if (rawText) {
-              try {
-                const errJson = JSON.parse(rawText);
-                detail = errJson?.detail || JSON.stringify(errJson);
-              } catch {
-                detail = rawText;
-              }
-            }
-          } else if (typeof res.json === 'function') {
-            const errJson = await res.json();
-            detail = errJson?.detail || JSON.stringify(errJson);
-          }
-        } catch {
-          /* keep HTTP status code as detail */
-        }
-        throw new Error(zeMsg(`ZONOS3 chyba (${res.status}): ${detail}`, `ZONOS3 error (${res.status}): ${detail}`));
+
+      const first = await this._requestGenerateWav(cleanText, profile, bookLanguage, signal, expectedWordCount);
+      if (!allowSkipRecovery || signal?.aborted) {
+        return first;
       }
-      const wavBuffer = await res.arrayBuffer();
-      return { wavBuffer, warnings };
+
+      const minExpectedSec = computeMinExpectedSpeechSec(cleanText);
+      if (minExpectedSec <= 0) {
+        return first;
+      }
+
+      let best = first;
+      let bestInfo = parseWavAudioInfo(first.wavBuffer);
+      if (!bestInfo.valid || bestInfo.durationSec >= minExpectedSec) {
+        return first;
+      }
+
+      // Audio was suspiciously short relative to text length (early EOS / skipped sentences):
+      // 1) Retry once with LACI enabled (if supported) and a fresh seed.
+      const baseSeed =
+        profile?.seed !== null && profile?.seed !== undefined && String(profile.seed).trim() !== ''
+          ? Number(profile.seed)
+          : null;
+      const retryProfile = {
+        ...profile,
+        laci: true,
+        speaker_cfg_scale: 1.0,
+        seed: Number.isFinite(baseSeed) ? Math.round(baseSeed) + 1 : Math.floor(Math.random() * 1_000_000) + 1,
+      };
+      try {
+        const retry = await this._requestGenerateWav(cleanText, retryProfile, bookLanguage, signal, expectedWordCount);
+        const retryInfo = parseWavAudioInfo(retry.wavBuffer);
+        if (retryInfo.valid && retryInfo.durationSec > bestInfo.durationSec) {
+          best = retry;
+          bestInfo = retryInfo;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError' || signal?.aborted) throw err;
+      }
+
+      if (bestInfo.durationSec >= minExpectedSec) {
+        return {
+          wavBuffer: best.wavBuffer,
+          warnings: [
+            ...(best.warnings || []),
+            zeMsg(
+              'Ochrana proti vynechání vět zachytila zkrácenou syntézu a automaticky blok zopakovala.',
+              'Skipped-sentence protection caught truncated audio and automatically retried the chunk.'
+            ),
+          ],
+        };
+      }
+
+      // 2) Sentence-by-sentence fallback when single-pass chunk still came back truncated
+      const sentenceGroups = splitTextIntoSentenceGroups(cleanText, 0);
+      if (
+        sentenceGroups.length >= 2 &&
+        countPayloadWords(sentenceGroups.join(' ')) === inputWords
+      ) {
+        try {
+          const groupWavs = [];
+          const groupWarnings = new Set(best.warnings || []);
+          for (const groupText of sentenceGroups) {
+            if (signal?.aborted) {
+              throw new DOMException(zeMsg('Syntéza zrušena.', 'Synthesis aborted.'), 'AbortError');
+            }
+            const gRes = await this._requestGenerateWav(
+              groupText,
+              retryProfile,
+              bookLanguage,
+              signal,
+              countPayloadWords(groupText)
+            );
+            for (const w of gRes.warnings || []) groupWarnings.add(w);
+            groupWavs.push(gRes.wavBuffer);
+          }
+          const pauseMs = Math.max(0, Math.min(400, Number(profile?.sentence_pause_ms ?? 250)));
+          const stitchedWav = concatWavPcm16(groupWavs, pauseMs);
+          const stitchedInfo = parseWavAudioInfo(stitchedWav);
+          if (stitchedInfo.valid && stitchedInfo.durationSec > bestInfo.durationSec) {
+            groupWarnings.add(
+              zeMsg(
+                `Ochrana proti vynechání vět rozdělila úsek na ${sentenceGroups.length} částí a spojila kompletní řeč.`,
+                `Skipped-sentence protection split the chunk into ${sentenceGroups.length} parts to ensure complete speech.`
+              )
+            );
+            return {
+              wavBuffer: stitchedWav,
+              warnings: Array.from(groupWarnings),
+            };
+          }
+        } catch (err) {
+          if (err?.name === 'AbortError' || signal?.aborted) throw err;
+        }
+      }
+
+      return best;
     };
 
     const next = this._queue.then(run, run);
@@ -1270,4 +1425,193 @@ export class ZonosBrowserEngine {
     this._queue = next.catch(() => { });
     return next;
   }
+}
+
+function countPayloadWords(s) {
+  return s ? String(s).trim().split(/\s+/).filter(Boolean).length : 0;
+}
+
+function parseWavAudioInfo(arrayBuffer) {
+  if (!arrayBuffer || arrayBuffer.byteLength < 44) {
+    return { valid: false, sampleRate: 44100, numChannels: 1, bitsPerSample: 16, audioFormat: 1, dataStart: 0, dataLen: 0, durationSec: 0 };
+  }
+  const view = new DataView(arrayBuffer);
+  if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+    return { valid: false, sampleRate: 44100, numChannels: 1, bitsPerSample: 16, audioFormat: 1, dataStart: 0, dataLen: 0, durationSec: 0 };
+  }
+  let offset = 12;
+  let sampleRate = 44100;
+  let numChannels = 1;
+  let bitsPerSample = 16;
+  let audioFormat = 1;
+  let dataStart = 44;
+  let dataLen = 0;
+  let foundData = false;
+  while (offset + 8 <= arrayBuffer.byteLength) {
+    const chunkId = view.getUint32(offset, false);
+    const chunkSize = view.getUint32(offset + 4, true);
+    if (chunkId === 0x666d7420 && offset + 24 <= arrayBuffer.byteLength) {
+      audioFormat = view.getUint16(offset + 8, true);
+      numChannels = view.getUint16(offset + 10, true);
+      sampleRate = view.getUint32(offset + 12, true);
+      bitsPerSample = view.getUint16(offset + 22, true);
+    } else if (chunkId === 0x64617461) {
+      dataStart = offset + 8;
+      dataLen = Math.max(0, Math.min(chunkSize, arrayBuffer.byteLength - dataStart));
+      foundData = true;
+      break;
+    }
+    offset += 8 + chunkSize + (chunkSize & 1);
+  }
+  if (!foundData || numChannels <= 0 || sampleRate <= 0 || bitsPerSample <= 0) {
+    return { valid: false, sampleRate: 44100, numChannels: 1, bitsPerSample: 16, audioFormat: 1, dataStart: 0, dataLen: 0, durationSec: 0 };
+  }
+  const bytesPerSample = Math.max(1, bitsPerSample >> 3);
+  const frameCount = Math.floor(dataLen / (bytesPerSample * numChannels));
+  const durationSec = frameCount / sampleRate;
+  return { valid: true, sampleRate, numChannels, bitsPerSample, audioFormat, dataStart, dataLen, durationSec };
+}
+
+function decodeWavSamplesForConcat(arrayBuffer) {
+  const info = parseWavAudioInfo(arrayBuffer);
+  if (!info.valid || info.dataLen <= 0) {
+    return { samples: new Float32Array(0), sampleRate: 44100 };
+  }
+  const view = new DataView(arrayBuffer);
+  const bytesPerSample = Math.max(1, info.bitsPerSample >> 3);
+  const frameCount = Math.floor(info.dataLen / (bytesPerSample * info.numChannels));
+  const mono = new Float32Array(frameCount);
+  if (info.audioFormat === 3 && info.bitsPerSample === 32) {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < info.numChannels; c++) {
+        sum += view.getFloat32(info.dataStart + (i * info.numChannels + c) * 4, true);
+      }
+      mono[i] = sum / info.numChannels;
+    }
+  } else if (info.bitsPerSample === 16) {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < info.numChannels; c++) {
+        sum += view.getInt16(info.dataStart + (i * info.numChannels + c) * 2, true) / 32768.0;
+      }
+      mono[i] = sum / info.numChannels;
+    }
+  } else if (info.bitsPerSample === 32) {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < info.numChannels; c++) {
+        sum += view.getInt32(info.dataStart + (i * info.numChannels + c) * 4, true) / 2147483648.0;
+      }
+      mono[i] = sum / info.numChannels;
+    }
+  } else {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let c = 0; c < info.numChannels; c++) {
+        sum += (view.getUint8(info.dataStart + i * info.numChannels + c) - 128) / 128.0;
+      }
+      mono[i] = sum / info.numChannels;
+    }
+  }
+  return { samples: mono, sampleRate: info.sampleRate };
+}
+
+function encodeMonoWav16(samples, sampleRate = 44100) {
+  const numSamples = samples.length;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+  let pos = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(pos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    pos += 2;
+  }
+  return buffer;
+}
+
+function concatWavPcm16(wavBuffers, pauseMs = 200) {
+  const decoded = wavBuffers.map((buf) => decodeWavSamplesForConcat(buf));
+  const sampleRate = decoded.find((d) => d.samples.length > 0)?.sampleRate || 44100;
+  const pauseSamples = Math.max(0, Math.round((pauseMs / 1000) * sampleRate));
+  let totalLen = 0;
+  for (let i = 0; i < decoded.length; i++) {
+    totalLen += decoded[i].samples.length;
+    if (i < decoded.length - 1) totalLen += pauseSamples;
+  }
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (let i = 0; i < decoded.length; i++) {
+    merged.set(decoded[i].samples, offset);
+    offset += decoded[i].samples.length;
+    if (i < decoded.length - 1) offset += pauseSamples;
+  }
+  return encodeMonoWav16(merged, sampleRate);
+}
+
+function splitTextIntoSentenceGroups(text, maxGroupChars = 260) {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const rawParts = cleaned.split(/(?<=[.!?…]["'”“`‘»«)\]]?)\s+(?=[„"«'‘(\[]?[\p{Lu}\d])/u);
+  const sentences = [];
+  for (const part of rawParts) {
+    const p = part.trim();
+    if (!p) continue;
+    const prev = sentences[sentences.length - 1];
+    if (
+      prev &&
+      /\b(?:tzv|např|atd|apod|tj|č|str|kap|dr|ing|mgr|bc|mudr|judr|sv|p|st)\.$|\b\p{Lu}\.$/iu.test(prev)
+    ) {
+      sentences[sentences.length - 1] = `${prev} ${p}`;
+    } else {
+      sentences.push(p);
+    }
+  }
+  if (sentences.length <= 1) {
+    // Fall back to clause or midpoint word split so long single-sentence runs can still be guarded
+    const words = cleaned.split(/\s+/);
+    if (words.length < 16) return [cleaned];
+    const mid = Math.ceil(words.length / 2);
+    return [words.slice(0, mid).join(' '), words.slice(mid).join(' ')];
+  }
+  if (maxGroupChars <= 0) {
+    return sentences;
+  }
+  const groups = [];
+  let cur = '';
+  for (const s of sentences) {
+    if (!cur) {
+      cur = s;
+    } else if (cur.length + 1 + s.length <= maxGroupChars) {
+      cur = `${cur} ${s}`;
+    } else {
+      groups.push(cur);
+      cur = s;
+    }
+  }
+  if (cur) groups.push(cur);
+  return groups;
+}
+
+function computeMinExpectedSpeechSec(text) {
+  const clean = String(text || '').trim();
+  const words = countPayloadWords(clean);
+  if (words < 12 || clean.length < 70) return 0;
+  return Math.max(1.2, Math.min(words * 0.09, clean.length * 0.015));
 }

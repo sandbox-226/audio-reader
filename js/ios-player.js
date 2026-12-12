@@ -32,6 +32,10 @@ function plMsg(cs, en) {
   return isEnPlayerLocale() ? en : cs;
 }
 
+function countChunkWords(s) {
+  return s ? String(s).trim().split(/\s+/).filter(Boolean).length : 0;
+}
+
 export function isIOSDevice() {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
@@ -430,12 +434,47 @@ export class AudiobookPlayer {
         this.synthesizing = true;
         this._emit('synth-start', { chunkIndex: targetChunkIndex, totalChunks: snapTotalChunks });
         try {
+          const textToSynthesize = String(chunk?.normalizedText || '').trim();
+          if (!textToSynthesize) {
+            throw new Error(
+              plMsg(
+                `Úsek ${targetChunkIndex + 1} neobsahuje žádný text k syntéze.`,
+                `Chunk ${targetChunkIndex + 1} contains no text to synthesize.`
+              )
+            );
+          }
+          if (chunk.rawText !== undefined && chunk.rawWordCount !== undefined) {
+            const actualRawWords = countChunkWords(chunk.rawText);
+            if (actualRawWords !== Number(chunk.rawWordCount)) {
+              throw new Error(
+                plMsg(
+                  `Ochrana proti vynechání textu: zdrojový počet slov úseku (${actualRawWords}) nesouhlasí (${chunk.rawWordCount}).`,
+                  `Text integrity guard: chunk source word count (${actualRawWords}) mismatch (${chunk.rawWordCount}).`
+                )
+              );
+            }
+          }
+          const actualNormWords = countChunkWords(textToSynthesize);
+          const expectedWordCount =
+            chunk.wordCount !== undefined && chunk.wordCount !== null
+              ? Number(chunk.wordCount)
+              : actualNormWords;
+          if (!Number.isFinite(expectedWordCount) || actualNormWords !== expectedWordCount) {
+            throw new Error(
+              plMsg(
+                `Ochrana proti vynechání textu: počet slov pro LLM (${actualNormWords}) neodpovídá vybranému úseku (${expectedWordCount}).`,
+                `Text integrity guard: LLM word count (${actualNormWords}) does not match selected chunk (${expectedWordCount}).`
+              )
+            );
+          }
+
           const { wavBuffer: rawWav, warnings } = await this.zonos.synthesizeWav(
-            chunk.normalizedText,
+            textToSynthesize,
             snapProfile,
             {
               bookLanguage: snapBookLanguage,
               signal: ctrl.signal,
+              expectedWordCount,
             }
           );
           if (ctrl.signal.aborted) {
