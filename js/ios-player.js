@@ -90,26 +90,31 @@ export class AudiobookPlayer {
   }
 
   _emit(type, detail = {}) {
-    this.onEvent({ type, ...detail });
+    try {
+      const ret = this.onEvent({ type, ...detail });
+      if (ret && typeof ret.catch === 'function') {
+        ret.catch(() => {});
+      }
+    } catch {
+      /* ignore listener errors */
+    }
   }
 
   _bindAudioEvents() {
-    this.mainAudio.addEventListener('ended', () => {
+    this._onMainEnded = () => {
       if (!this.playing || !this._activePlaybackReady) return;
       this._activePlaybackReady = false;
       this._advanceToNextChunk();
-    });
-
-    this.mainAudio.addEventListener('timeupdate', () => {
+    };
+    this._onMainTimeUpdate = () => {
       if (!this._activePlaybackReady) return;
       this._updateMediaPositionState();
       this._emit('timeupdate', {
         currentTime: this.mainAudio.currentTime || 0,
         duration: this.mainAudio.duration || 0,
       });
-    });
-
-    this.mainAudio.addEventListener('pause', () => {
+    };
+    this._onMainPause = () => {
       // Handle system-initiated pause (e.g. AirPods unplugged, Lock Screen pause, or phone call)
       if (
         this.playing &&
@@ -119,7 +124,10 @@ export class AudiobookPlayer {
       ) {
         this.pause();
       }
-    });
+    };
+    this.mainAudio.addEventListener('ended', this._onMainEnded);
+    this.mainAudio.addEventListener('timeupdate', this._onMainTimeUpdate);
+    this.mainAudio.addEventListener('pause', this._onMainPause);
   }
 
   _bindMediaSession() {
@@ -212,11 +220,12 @@ export class AudiobookPlayer {
 
   _bindVisibilityWakeLock() {
     if (typeof document === 'undefined') return;
-    document.addEventListener('visibilitychange', () => {
+    this._onVisibilityChange = () => {
       if (document.visibilityState === 'visible' && (this.playing || this.prebufferingChapter) && this.keepScreenAwake) {
         this._acquireWakeLock();
       }
-    });
+    };
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
   }
 
   async _acquireWakeLock() {
@@ -421,6 +430,9 @@ export class AudiobookPlayer {
     const cacheKey = this._chunkCacheKey(targetChunkIndex, sig);
 
     const cached = await getCachedChunkAudio(cacheKey);
+    if (signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     const hit = extractCachedAudio(cached);
     if (hit) {
       return hit;
@@ -547,6 +559,7 @@ export class AudiobookPlayer {
           this._emit('synth-end', { chunkIndex: targetChunkIndex });
         }
       })();
+      createdEntry.promise.catch(() => {});
       entry = createdEntry;
       this._inFlightMap.set(cacheKey, entry);
     }
@@ -906,5 +919,61 @@ export class AudiobookPlayer {
 
   cancelPrebuffer() {
     this._prebufferAbort?.abort();
+  }
+
+  dispose() {
+    this.pause();
+    this.cancelPrebuffer();
+    this._cancelLookahead();
+    for (const entry of this._inFlightMap.values()) {
+      entry?.ctrl?.abort?.();
+    }
+    this._inFlightMap.clear();
+    this._clearLoadedAudio();
+    if (this.mainAudio && typeof this.mainAudio.removeEventListener === 'function') {
+      if (this._onMainEnded) this.mainAudio.removeEventListener('ended', this._onMainEnded);
+      if (this._onMainTimeUpdate) this.mainAudio.removeEventListener('timeupdate', this._onMainTimeUpdate);
+      if (this._onMainPause) this.mainAudio.removeEventListener('pause', this._onMainPause);
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function' && this._onVisibilityChange) {
+      document.removeEventListener('visibilitychange', this._onVisibilityChange);
+    }
+    if (this.keepaliveAudio) {
+      try {
+        this.keepaliveAudio.pause?.();
+        this.keepaliveAudio.removeAttribute?.('src');
+        this.keepaliveAudio.load?.();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (this.keepaliveUrl) {
+      try {
+        URL.revokeObjectURL(this.keepaliveUrl);
+      } catch {
+        /* ignore */
+      }
+      this.keepaliveUrl = null;
+    }
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      const ms = navigator.mediaSession;
+      for (const action of [
+        'play',
+        'pause',
+        'stop',
+        'previoustrack',
+        'nexttrack',
+        'seekbackward',
+        'seekforward',
+        'seekto',
+      ]) {
+        try {
+          ms.setActionHandler(action, null);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    this._releaseWakeLock?.().catch?.(() => {});
   }
 }

@@ -135,6 +135,10 @@ function openDb() {
       dbPromise = null;
       reject(req.error);
     };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('IndexedDB open blocked by another tab'));
+    };
   });
   return dbPromise;
 }

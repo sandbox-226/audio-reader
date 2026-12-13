@@ -55,7 +55,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.15';
+const APP_VERSION = '1.17';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -236,13 +236,13 @@ const DEMO_BOOK = {
   author: 'Ukázková kapitola pro test čtečky',
   language: 'cs',
   coverDataUrl: null,
-  totalWords: 220,
+  totalWords: 162,
   chapters: [
     {
       index: 0,
       href: 'demo-ch1.xhtml',
       title: 'Kapitola 1 – Lagrangeův bod 4',
-      wordCount: 145,
+      wordCount: 109,
       blocks: [
         { type: 'heading', tag: 'h1', text: 'STANICE LIBERTY' },
         {
@@ -271,7 +271,7 @@ const DEMO_BOOK = {
       index: 1,
       href: 'demo-ch2.xhtml',
       title: 'Kapitola 2 – Hluboký vesmír',
-      wordCount: 75,
+      wordCount: 53,
       blocks: [
         { type: 'heading', tag: 'h2', text: 'HLUBOKÝ VESMÍR' },
         {
@@ -295,13 +295,13 @@ const DEMO_BOOK_EN = {
   author: 'Sample chapter for testing the reader',
   language: 'en',
   coverDataUrl: null,
-  totalWords: 170,
+  totalWords: 123,
   chapters: [
     {
       index: 0,
       href: 'demo-ch1.xhtml',
       title: 'Chapter 1 – Lagrange Point 4',
-      wordCount: 112,
+      wordCount: 75,
       blocks: [
         { type: 'heading', tag: 'h1', text: 'LIBERTY STATION' },
         {
@@ -325,7 +325,7 @@ const DEMO_BOOK_EN = {
       index: 1,
       href: 'demo-ch2.xhtml',
       title: 'Chapter 2 – Deep Space',
-      wordCount: 58,
+      wordCount: 48,
       blocks: [
         { type: 'heading', tag: 'h2', text: 'DEEP SPACE' },
         {
@@ -363,6 +363,7 @@ const state = {
   chapterIndex: 0,
   chunks: [],
   blockToChunk: new Map(),
+  headingBlockIndex: null,
   activeChunkIndex: 0,
   exporting: false,
   precomputing: false,
@@ -389,7 +390,10 @@ let activeExportAbortCtrl = null;
 let precomputeSeq = 0;
 let precomputeAbortCtrl = null;
 let chapterNavSeq = 0;
+let bookOpenSeq = 0;
+let chapterRenderSeq = 0;
 let pendingChapterNavAutoPlay = false;
+let profileMutationBusy = false;
 const MAX_REF_AUDIO_BYTES = 25 * 1024 * 1024;
 const MAX_PROFILE_JSON_BYTES = 40 * 1024 * 1024;
 
@@ -1293,6 +1297,7 @@ async function openParsedBook(
   bookObj,
   { saveToDb = false, epubBuffer = null, initialChapter = 0, initialChunk = 0, addedAt = null } = {}
 ) {
+  const openSeq = ++bookOpenSeq;
   abortActiveChapterExport();
   chapterNavSeq += 1;
   pendingChapterNavAutoPlay = false;
@@ -1320,8 +1325,10 @@ async function openParsedBook(
     };
     try {
       await saveBookRecord(bookRecordPayload);
+      if (openSeq !== bookOpenSeq) return;
       shouldPersistLastBookId = true;
     } catch (err) {
+      if (openSeq !== bookOpenSeq) return;
       let savedAfterPrune = false;
       if (err?.name === 'QuotaExceededError') {
         const limitBytes = player?.audioCacheMaxBytes || audioCacheMbToBytes(AUDIO_CACHE_DEFAULT_MB);
@@ -1330,22 +1337,27 @@ async function openParsedBook(
           targetFreeBytes: Math.max((epubBuffer?.byteLength || 0) * 2, 16 * 1024 * 1024),
           protectBookId: bookObj.id,
         }).catch(() => {});
+        if (openSeq !== bookOpenSeq) return;
         try {
           await saveBookRecord(bookRecordPayload);
+          if (openSeq !== bookOpenSeq) return;
           savedAfterPrune = true;
           shouldPersistLastBookId = true;
         } catch (retryErr) {
           err = retryErr;
         }
       }
+      if (openSeq !== bookOpenSeq) return;
       if (!savedAfterPrune) {
         console.warn('Uložení knihy do IndexedDB selhalo:', err);
         toast(t('epub.saveWarning', { msg: err?.message || String(err) }), 'error');
       }
     }
   }
+  if (openSeq !== bookOpenSeq) return;
   if (shouldPersistLastBookId) {
     await setSetting('lastBookId', bookObj.id).catch(() => {});
+    if (openSeq !== bookOpenSeq) return;
   }
 
   $('#book-header-title').textContent = bookObj.title;
@@ -1443,6 +1455,7 @@ async function renderActiveChapter({
 } = {}) {
   const book = state.book;
   if (!book) return;
+  const renderSeq = ++chapterRenderSeq;
   const chapter = book.chapters[state.chapterIndex];
   const profile = getActiveProfile();
 
@@ -1461,14 +1474,26 @@ async function renderActiveChapter({
     }
   }
 
-  // Map each blockIndex -> first chunkIndex containing it
+  // Map each blockIndex -> first chunkIndex containing it, and collect per-block split segments
   const blockToChunk = new Map();
+  const segmentsByBlock = new Map();
   state.chunks.forEach((ck) => {
-    for (const bIdx of ck.blockIndices) {
+    for (const bIdx of ck.blockIndices || []) {
       if (!blockToChunk.has(bIdx)) blockToChunk.set(bIdx, ck.index);
+    }
+    for (const seg of ck.blockSegments || []) {
+      if (!segmentsByBlock.has(seg.blockIndex)) {
+        segmentsByBlock.set(seg.blockIndex, []);
+      }
+      segmentsByBlock.get(seg.blockIndex).push({
+        chunkIndex: ck.index,
+        start: seg.start,
+        end: seg.end,
+      });
     }
   });
   state.blockToChunk = blockToChunk;
+  state.headingBlockIndex = null;
 
   state.activeChunkIndex = startAtLastChunk
     ? Math.max(0, state.chunks.length - 1)
@@ -1490,13 +1515,56 @@ async function renderActiveChapter({
   chapter.blocks.forEach((block, bIdx) => {
     // Avoid duplicating exact chapter title if the first block is identical to chapter.title
     if (bIdx === 0 && block.type === 'heading' && block.text.trim() === chapter.title.trim()) {
+      state.headingBlockIndex = 0;
       return;
     }
     const el = document.createElement(block.type === 'heading' ? 'h3' : block.type === 'quote' ? 'blockquote' : 'p');
     el.className = `reader-block reader-${block.type}`;
     el.dataset.blockIndex = String(bIdx);
-    el.textContent = block.text;
     el.title = t('reader.blockTitle');
+
+    const rawSegs = segmentsByBlock.get(bIdx);
+    const blockText = String(block.text || '');
+    let validSplitSegs = false;
+    if (Array.isArray(rawSegs) && rawSegs.length >= 2) {
+      validSplitSegs = true;
+      let prevEnd = 0;
+      for (const s of rawSegs) {
+        if (
+          !Number.isInteger(s.start) ||
+          !Number.isInteger(s.end) ||
+          s.start < prevEnd ||
+          s.end <= s.start ||
+          s.end > blockText.length
+        ) {
+          validSplitSegs = false;
+          break;
+        }
+        prevEnd = s.end;
+      }
+    }
+
+    if (validSplitSegs) {
+      el.dataset.splitBlock = 'true';
+      let cursor = 0;
+      for (const s of rawSegs) {
+        if (s.start > cursor) {
+          el.appendChild(document.createTextNode(blockText.slice(cursor, s.start)));
+        }
+        const span = document.createElement('span');
+        span.className = 'reader-chunk-seg';
+        span.dataset.chunkIndex = String(s.chunkIndex);
+        span.textContent = blockText.slice(s.start, s.end);
+        el.appendChild(span);
+        cursor = s.end;
+      }
+      if (cursor < blockText.length) {
+        el.appendChild(document.createTextNode(blockText.slice(cursor)));
+      }
+    } else {
+      el.textContent = block.text;
+    }
+
     container.appendChild(el);
   });
 
@@ -1519,6 +1587,10 @@ async function renderActiveChapter({
   highlightChunkBlocks(state.activeChunkIndex, { scroll: false });
   updatePlayerChunkUI();
   await refreshChapterCacheBadge();
+
+  if (renderSeq !== chapterRenderSeq || state.book?.id !== book.id) {
+    return;
+  }
 
   if (!isDemoBookId(book.id)) {
     updateBookProgress(book.id, state.chapterIndex, state.activeChunkIndex).catch(() => {});
@@ -1557,19 +1629,51 @@ function highlightChunkBlocks(chunkIndex, { scroll = true } = {}) {
   const chunk = state.chunks[chunkIndex];
   const activeSet = new Set(chunk?.blockIndices || []);
   let firstActiveEl = null;
+  let firstActiveSegEl = null;
+
+  const headingEl = $('#chapter-heading');
+  const headingActive = state.headingBlockIndex !== null && activeSet.has(state.headingBlockIndex);
+  headingEl?.classList?.toggle?.('is-speaking', headingActive);
 
   document.querySelectorAll('.reader-block').forEach((el) => {
     const bIdx = Number(el.dataset.blockIndex);
     const isActive = activeSet.has(bIdx);
-    el.classList.toggle('is-speaking', isActive);
-    if (isActive && !firstActiveEl) firstActiveEl = el;
+    if (el.dataset?.splitBlock === 'true') {
+      el.classList.toggle('is-speaking', false);
+      el.classList.toggle('has-speaking-seg', isActive);
+    } else {
+      el.classList.toggle('is-speaking', isActive);
+      el.classList.toggle('has-speaking-seg', false);
+      if (isActive && !firstActiveEl) firstActiveEl = el;
+    }
   });
 
-  if (scroll && firstActiveEl) {
-    const rect = firstActiveEl.getBoundingClientRect();
+  document.querySelectorAll('.reader-chunk-seg').forEach((segEl) => {
+    const isSegActive = Number(segEl.dataset.chunkIndex) === chunkIndex;
+    segEl.classList.toggle('is-speaking', isSegActive);
+    if (isSegActive && !firstActiveSegEl) firstActiveSegEl = segEl;
+  });
+
+  const firstBlockIdx = chunk?.blockIndices?.[0];
+  let scrollTarget = null;
+  if (firstActiveSegEl) {
+    const segParentBlockIdx = Number(firstActiveSegEl.closest?.('.reader-block')?.dataset?.blockIndex);
+    if (!firstActiveEl || segParentBlockIdx === firstBlockIdx) {
+      scrollTarget = firstActiveSegEl;
+    } else {
+      scrollTarget = firstActiveEl;
+    }
+  } else if (firstActiveEl) {
+    scrollTarget = firstActiveEl;
+  } else if (headingActive) {
+    scrollTarget = headingEl;
+  }
+
+  if (scroll && scrollTarget && typeof scrollTarget.getBoundingClientRect === 'function') {
+    const rect = scrollTarget.getBoundingClientRect();
     const viewH = window.innerHeight || document.documentElement.clientHeight;
     if (rect.top < 90 || rect.bottom > viewH - 130) {
-      firstActiveEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
   updatePlayerChunkUI();
@@ -1598,6 +1702,10 @@ async function refreshChapterCacheBadge() {
     return;
   }
   const profile = getActiveProfile();
+  if (!profile) {
+    badge.textContent = '';
+    return;
+  }
   const sig = computeProfileSignature(profile);
   const cachedCount = await countChapterCachedChunks(
     state.book.id,
@@ -1973,21 +2081,11 @@ function renderDictionaryList() {
   for (const entry of state.dictionary) {
     const row = document.createElement('div');
     row.className = 'dict-row';
+    let rowBusy = false;
+    let rowDeleted = false;
     const chk = document.createElement('input');
     chk.type = 'checkbox';
     chk.checked = Boolean(entry.enabled);
-    chk.addEventListener('change', async () => {
-      const nextEnabled = chk.checked;
-      try {
-        entry.enabled = nextEnabled;
-        await saveDictionaryEntry(entry);
-        await applyDictionaryChange();
-      } catch (err) {
-        entry.enabled = !nextEnabled;
-        chk.checked = !nextEnabled;
-        toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
-      }
-    });
 
     const txt = document.createElement('span');
     txt.className = 'dict-text';
@@ -1998,13 +2096,48 @@ function renderDictionaryList() {
     del.className = 'btn-icon-sm';
     del.textContent = '✕';
     del.title = t('profiles.dictDeleteTitle');
+
+    chk.addEventListener('change', async () => {
+      const nextEnabled = chk.checked;
+      if (rowBusy || rowDeleted) {
+        chk.checked = !nextEnabled;
+        return;
+      }
+      rowBusy = true;
+      chk.disabled = true;
+      del.disabled = true;
+      try {
+        entry.enabled = nextEnabled;
+        await saveDictionaryEntry(entry);
+        await applyDictionaryChange();
+      } catch (err) {
+        entry.enabled = !nextEnabled;
+        chk.checked = !nextEnabled;
+        toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+      } finally {
+        rowBusy = false;
+        if (!rowDeleted) {
+          chk.disabled = false;
+          del.disabled = false;
+        }
+      }
+    });
+
     del.addEventListener('click', async () => {
+      if (rowBusy || rowDeleted) return;
+      rowBusy = true;
+      chk.disabled = true;
+      del.disabled = true;
       try {
         await deleteDictionaryEntry(entry.id);
+        rowDeleted = true;
         state.dictionary = await loadDictionaryWithPresets();
         renderDictionaryList();
         await applyDictionaryChange();
       } catch (err) {
+        rowBusy = false;
+        chk.disabled = false;
+        del.disabled = false;
         toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
       }
     });
@@ -2080,13 +2213,16 @@ async function renderLibraryModal() {
 
     openBtn.addEventListener('click', async () => {
       openBtn.disabled = true;
+      const openSeqBeforeRead = bookOpenSeq;
       try {
         const rec = await getBookRecord(b.id);
+        if (bookOpenSeq !== openSeqBeforeRead) return;
         if (!rec?.epubBytes) {
           toast(t('library.bookMissing'), 'error');
           return;
         }
         const parsed = await parseEpubBuffer(rec.epubBytes, rec.title);
+        if (bookOpenSeq !== openSeqBeforeRead) return;
         parsed.id = rec.id;
         $('#dialog-library').close();
         await openParsedBook(parsed, {
@@ -2131,6 +2267,7 @@ async function renderLibraryModal() {
           state.book = null;
           state.chunks = [];
           state.blockToChunk = new Map();
+          state.headingBlockIndex = null;
           state.chapterIndex = 0;
           state.activeChunkIndex = 0;
           await setSetting('lastBookId', null).catch(() => {});
@@ -2663,14 +2800,19 @@ async function renderManualModal(langCode = getUiLocale()) {
 // ------------------------------------------------------------------ Event Wiring & Initialization
 async function handleEpubFile(file) {
   if (!file) return;
+  const openSeqBeforeParse = bookOpenSeq;
   try {
     toast(t('epub.loading', { filename: file.name }));
     const buf = await file.arrayBuffer();
+    if (bookOpenSeq !== openSeqBeforeParse) return;
     const hash = await hashArrayBufferHex(buf);
+    if (bookOpenSeq !== openSeqBeforeParse) return;
     const parsed = await parseEpubBuffer(buf, file.name);
+    if (bookOpenSeq !== openSeqBeforeParse) return;
     parsed.id = `book-${hash}`;
 
     const existing = await getBookRecord(parsed.id, { includeBlobs: false });
+    if (bookOpenSeq !== openSeqBeforeParse) return;
     await openParsedBook(parsed, {
       saveToDb: true,
       epubBuffer: buf,
@@ -2840,7 +2982,7 @@ async function init() {
             const wKey = `${state.activeProfileId}:${ev.warnings.join('|')}`;
             if (wKey !== lastShownWarningKey) {
               lastShownWarningKey = wKey;
-              toast(ev.warnings[0], 'info');
+              toast(ev.warnings.join(' · '), 'info');
             }
           }
           await refreshChapterCacheBadge();
@@ -2966,12 +3108,19 @@ async function init() {
   }
 
   $('#chapter-blocks').addEventListener('click', async (e) => {
+    const segEl = e.target?.closest?.('.reader-chunk-seg[data-chunk-index]');
     const el = e.target?.closest?.('.reader-block[data-block-index]');
-    if (!el || !state.book) return;
-    const bIdx = Number(el.dataset.blockIndex);
-    const targetChunk = state.blockToChunk?.has(bIdx)
-      ? state.blockToChunk.get(bIdx)
-      : resolveChunkIndexForBlock(state.chunks, 0, bIdx);
+    if ((!el && !segEl) || !state.book) return;
+    let targetChunk;
+    const segIdx = segEl ? Number(segEl.dataset?.chunkIndex) : NaN;
+    if (segEl && Number.isInteger(segIdx) && segIdx >= 0 && segIdx < state.chunks.length) {
+      targetChunk = segIdx;
+    } else {
+      const bIdx = Number(el.dataset.blockIndex);
+      targetChunk = state.blockToChunk?.has(bIdx)
+        ? state.blockToChunk.get(bIdx)
+        : resolveChunkIndexForBlock(state.chunks, 0, bIdx);
+    }
     try {
       await player.play(targetChunk);
     } catch (err) {
@@ -3745,6 +3894,8 @@ async function init() {
   }
 
   $('#btn-save-profile').addEventListener('click', async () => {
+    if (profileMutationBusy) return;
+    profileMutationBusy = true;
     try {
       cancelPendingPrecompute();
       const base = getFormEditingProfile();
@@ -3764,6 +3915,8 @@ async function init() {
       toast(t('profiles.savedToast', { name: updated.name }), 'ok');
     } catch (err) {
       toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
+      profileMutationBusy = false;
     }
   });
 
@@ -3796,6 +3949,8 @@ async function init() {
   });
 
   $('#btn-create-profile').addEventListener('click', async () => {
+    if (profileMutationBusy) return;
+    profileMutationBusy = true;
     try {
       cancelPendingPrecompute();
       const fresh = createDefaultProfile();
@@ -3810,10 +3965,14 @@ async function init() {
       toast(t('profiles.createdToast'), 'ok');
     } catch (err) {
       toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
+      profileMutationBusy = false;
     }
   });
 
   $('#btn-new-profile').addEventListener('click', async () => {
+    if (profileMutationBusy) return;
+    profileMutationBusy = true;
     try {
       cancelPendingPrecompute();
       const base = stripRedundantRawAudioIfNeeded(collectProfileFromForm(getFormEditingProfile()));
@@ -3829,33 +3988,40 @@ async function init() {
       toast(t('profiles.duplicatedToast'), 'ok');
     } catch (err) {
       toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
+      profileMutationBusy = false;
     }
   });
 
   $('#btn-delete-profile').addEventListener('click', async () => {
+    if (profileMutationBusy) return;
     if (state.profiles.length <= 1) {
       toast(t('profiles.cannotDeleteLast'), 'error');
       return;
     }
     const target = getEditingProfile();
-    const ok = await confirmAction({
-      title: t('profiles.confirmDeleteTitle'),
-      message: t('profiles.confirmDelete', { name: target?.name || '' }),
-      confirmLabel: t('confirm.deleteBtn'),
-    });
-    if (!ok) return;
+    profileMutationBusy = true;
     try {
+      const ok = await confirmAction({
+        title: t('profiles.confirmDeleteTitle'),
+        message: t('profiles.confirmDelete', { name: target?.name || '' }),
+        confirmLabel: t('confirm.deleteBtn'),
+      });
+      if (!ok) return;
+      if (state.profiles.length <= 1 || !target?.id) return;
       cancelPendingPrecompute();
       await deleteUserProfile(target.id);
       editingProfileDraft = null;
       state.profiles = await loadProfilesWithPresets();
-      state.activeProfileId = state.profiles[0].id;
+      state.activeProfileId = state.profiles[0]?.id || null;
       state.editingProfileId = state.activeProfileId;
       await setSetting('activeProfileId', state.activeProfileId);
       await applyActiveProfileChange(getEditingProfile());
       toast(t('profiles.deletedToast'));
     } catch (err) {
       toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
+      profileMutationBusy = false;
     }
   });
 
@@ -4180,6 +4346,8 @@ async function init() {
   });
 
   $('#btn-add-dict').addEventListener('click', async () => {
+    const addBtn = $('#btn-add-dict');
+    if (addBtn.disabled) return;
     const pattern = $('#dict-pattern').value.trim();
     const replacement = $('#dict-replacement').value;
     const matchType = $('#dict-match-type').value;
@@ -4193,6 +4361,7 @@ async function init() {
         return;
       }
     }
+    addBtn.disabled = true;
     try {
       await saveDictionaryEntry({
         pattern,
@@ -4210,6 +4379,8 @@ async function init() {
       await applyDictionaryChange();
     } catch (err) {
       toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
+      addBtn.disabled = false;
     }
   });
 

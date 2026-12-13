@@ -437,6 +437,25 @@ body {
   background: var(--speak-bg);
   border-left-color: var(--speak-border);
 }
+.chapter-heading.is-speaking {
+  background: var(--speak-bg);
+  border-left: 3px solid var(--speak-border);
+  padding: 0.25rem 0.65rem;
+  border-radius: 6px;
+}
+.reader-block.has-speaking-seg {
+  border-left-color: var(--speak-border);
+}
+.reader-chunk-seg {
+  border-radius: 4px;
+  transition: background 0.16s;
+}
+.reader-chunk-seg.is-speaking {
+  background: var(--speak-bg);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding: 0.06em 0.14em;
+}
 .reader-heading {
   font-family: -apple-system, BlinkMacSystemFont, Inter, sans-serif;
   font-size: 1.25em;

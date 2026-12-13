@@ -62,7 +62,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above configurable limit** (`200 MB – 10 GB`, default **1 GB**; the active chapter is protected during cleanup). |
 | **IndexedDB** | `audio_cache_meta` | Lightweight metadata for `audio_cache` (byte size, last access timestamp for LRU, book/chapter IDs) | Refreshed on cache hits so true LRU eviction and instant stats run without reading MP3 blobs. |
 | **IndexedDB** | `settings` | Active profile, interface language (`uiLang`), font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.15` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-1.17` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; cleaned immediately on abort or within 15 minutes / next export after download (leaving time for the iOS Share Sheet). |
 | **sessionStorage** | `epub_reader_auto_updated_to` | Version targeted by the last automatic SW update reload | Reload loop guard within the current browser session. |

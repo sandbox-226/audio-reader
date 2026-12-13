@@ -2,7 +2,7 @@
 // Caches the application shell and WebGPU JS workers while never deleting ZONOS3's
 // persistent model weight cache ('zonos3-web-models-*').
 
-const APP_VERSION = '1.15';
+const APP_VERSION = '1.17';
 const SHELL_CACHE = `epub-zonos-shell-${APP_VERSION}`;
 const NETWORK_TIMEOUT_MS = 3500;
 const CRITICAL_SHELL_ASSETS = new Set([
@@ -145,6 +145,7 @@ self.addEventListener('fetch', (event) => {
     (await findCachedShellEntry(request, url)) ||
     new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
 
+  let cachePutPromise = Promise.resolve();
   const networkPromise = networkFetch.then(async (res) => {
     clearTimer();
     if (res.status >= 500) {
@@ -155,12 +156,10 @@ self.addEventListener('fetch', (event) => {
     if (res.status === 200 && res.type === 'basic') {
       const copy = res.clone();
       const key = request.mode === 'navigate' ? './index.html' : `${url.origin}${url.pathname}`;
-      event.waitUntil(
-        caches
-          .open(SHELL_CACHE)
-          .then((c) => c.put(key, copy))
-          .catch(() => {})
-      );
+      cachePutPromise = caches
+        .open(SHELL_CACHE)
+        .then((c) => c.put(key, copy))
+        .catch(() => {});
     }
     if (request.mode === 'navigate' && res.redirected) {
       return new Response(res.body, {
@@ -176,6 +175,10 @@ self.addEventListener('fetch', (event) => {
     clearTimer();
     return offlineFallback(err);
   });
+
+  if (typeof event.waitUntil === 'function') {
+    event.waitUntil(networkWithFallback.then(() => cachePutPromise).catch(() => {}));
+  }
 
   // Network-first with timeout fallback to SHELL_CACHE when a cached copy exists (prevents lie-fi hangs)
   if (typeof setTimeout === 'function') {

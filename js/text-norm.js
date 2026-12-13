@@ -1038,6 +1038,76 @@ function cleanSourceText(text) {
     .trim();
 }
 
+function cleanSourceTextWithMap(text) {
+  const orig = String(text || '');
+  const chars = [];
+  const origStarts = [];
+  const origEnds = [];
+  let inSpace = true; // skip leading whitespace
+  let spaceStart = -1;
+  let spaceEnd = -1;
+
+  for (let i = 0; i < orig.length; i++) {
+    const ch = orig[i];
+    const code = ch.charCodeAt(0);
+    if (
+      code === 0x00ad ||
+      (code >= 0x00 && code <= 0x08) ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f
+    ) {
+      continue;
+    }
+    if (code === 0x00a0 || /\s/.test(ch)) {
+      if (!inSpace) {
+        inSpace = true;
+        spaceStart = i;
+        spaceEnd = i + 1;
+      } else if (spaceStart >= 0) {
+        spaceEnd = i + 1;
+      }
+      continue;
+    }
+    if (inSpace && chars.length > 0) {
+      chars.push(' ');
+      origStarts.push(spaceStart);
+      origEnds.push(spaceEnd);
+    }
+    inSpace = false;
+    spaceStart = -1;
+    spaceEnd = -1;
+    chars.push(ch);
+    origStarts.push(i);
+    origEnds.push(i + 1);
+  }
+
+  return {
+    clean: chars.join(''),
+    orig,
+    origStarts,
+    origEnds,
+  };
+}
+
+function mergeBlockSegments(segListA, segListB) {
+  const out = [];
+  const appendSeg = (seg) => {
+    if (!seg) return;
+    const prev = out[out.length - 1];
+    if (prev && prev.blockIndex === seg.blockIndex && seg.start >= prev.start) {
+      prev.start = Math.min(prev.start, seg.start);
+      prev.end = Math.max(prev.end, seg.end);
+    } else {
+      out.push({ blockIndex: seg.blockIndex, start: seg.start, end: seg.end });
+    }
+  };
+  for (const s of segListA || []) appendSeg(s);
+  for (const s of segListB || []) appendSeg(s);
+  return out;
+}
+
 export function countWords(s) {
   return s ? String(s).trim().split(/\s+/).filter(Boolean).length : 0;
 }
@@ -1192,18 +1262,43 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
     dictionary,
   };
 
-  // Break each block into atomic sentence units tagged with blockIndex
+  // Break each block into atomic sentence units tagged with blockIndex and exact source range
   const units = [];
   (Array.isArray(blocks) ? blocks : []).forEach((block, blockIndex) => {
-    const rawBlock = cleanSourceText(block?.text);
+    const mapped = cleanSourceTextWithMap(block?.text);
+    const rawBlock = mapped.clean;
     if (!rawBlock) return;
+
+    let cleanCursor = 0;
+    const resolveOrigRange = (sourcePiece, isFirstPiece, isLastPiece) => {
+      let pos = -1;
+      if (sourcePiece && mapped.clean.startsWith(sourcePiece, cleanCursor)) {
+        pos = cleanCursor;
+      } else if (sourcePiece) {
+        pos = mapped.clean.indexOf(sourcePiece, cleanCursor);
+      }
+      if (pos >= 0 && sourcePiece.length > 0) {
+        const endPos = pos + sourcePiece.length;
+        cleanCursor = endPos + (mapped.clean[endPos] === ' ' ? 1 : 0);
+        const start = isFirstPiece ? 0 : mapped.origStarts[pos];
+        const end = isLastPiece ? mapped.orig.length : mapped.origEnds[endPos - 1];
+        return { start, end };
+      }
+      return { start: 0, end: mapped.orig.length };
+    };
+
     if (block.type === 'heading') {
-      const headingPieces = splitUnitForNormalizedLimit(ensureTerminalPunct(rawBlock), maxChars, normOpts);
+      const headingPieces = splitUnitForNormalizedLimit(rawBlock, maxChars, normOpts);
       headingPieces.forEach((hp, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === headingPieces.length - 1;
+        const { start, end } = resolveOrigRange(hp, isFirst, isLast);
         units.push({
-          text: idx === headingPieces.length - 1 ? ensureTerminalPunct(hp) : hp,
+          text: isLast ? ensureTerminalPunct(hp) : hp,
           blockIndex,
-          endsBlock: idx === headingPieces.length - 1,
+          start,
+          end,
+          endsBlock: isLast,
           isHeading: true,
         });
       });
@@ -1219,10 +1314,15 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
       }
     }
     expanded.forEach((piece, idx) => {
+      const isFirst = idx === 0;
+      const isLast = idx === expanded.length - 1;
+      const { start, end } = resolveOrigRange(piece, isFirst, isLast);
       units.push({
-        text: idx === expanded.length - 1 ? ensureTerminalPunct(piece) : piece,
+        text: isLast ? ensureTerminalPunct(piece) : piece,
         blockIndex,
-        endsBlock: idx === expanded.length - 1,
+        start,
+        end,
+        endsBlock: isLast,
         isHeading: false,
       });
     });
@@ -1232,6 +1332,7 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
   const rawChunks = [];
   let bufTexts = [];
   let bufBlocks = new Set();
+  let bufSegments = [];
   let bufEndsBlock = false;
 
   const flush = () => {
@@ -1248,11 +1349,13 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
         normalizedText,
         wordCount: countWords(normalizedText),
         blockIndices: Array.from(bufBlocks),
+        blockSegments: bufSegments,
         endsParagraph: bufEndsBlock,
       });
     }
     bufTexts = [];
     bufBlocks = new Set();
+    bufSegments = [];
     bufEndsBlock = false;
   };
 
@@ -1272,6 +1375,12 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
 
     bufTexts.push(u.text);
     bufBlocks.add(u.blockIndex);
+    const prevSeg = bufSegments[bufSegments.length - 1];
+    if (prevSeg && prevSeg.blockIndex === u.blockIndex && u.start >= prevSeg.start) {
+      prevSeg.end = Math.max(prevSeg.end, u.end);
+    } else {
+      bufSegments.push({ blockIndex: u.blockIndex, start: u.start, end: u.end });
+    }
     bufEndsBlock = u.endsBlock;
   }
   flush();
@@ -1290,6 +1399,7 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
         prev.normalizedText = mergedNorm;
         prev.wordCount = countWords(mergedNorm);
         prev.blockIndices = Array.from(new Set([...prev.blockIndices, ...last.blockIndices]));
+        prev.blockSegments = mergeBlockSegments(prev.blockSegments, last.blockSegments);
         prev.endsParagraph = true;
         rawChunks.pop();
       }
@@ -1301,20 +1411,38 @@ export function buildChapterChunks(blocks, profile, dictionary = [], bookLanguag
   if (!integrity.ok) {
     const fallbackChunks = [];
     (Array.isArray(blocks) ? blocks : []).forEach((block, blockIndex) => {
-      const rawBlock = cleanSourceText(block?.text);
+      const mapped = cleanSourceTextWithMap(block?.text);
+      const rawBlock = mapped.clean;
       if (!rawBlock) return;
-      for (const piece of splitLongPiece(ensureTerminalPunct(rawBlock), maxChars)) {
-        const norm = normalizeTextForTts(piece, normOpts) || piece;
+      let cleanCursor = 0;
+      const pieces = splitLongPiece(rawBlock, maxChars);
+      pieces.forEach((piece, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === pieces.length - 1;
+        let pos = mapped.clean.startsWith(piece, cleanCursor)
+          ? cleanCursor
+          : mapped.clean.indexOf(piece, cleanCursor);
+        let start = 0;
+        let end = mapped.orig.length;
+        if (pos >= 0 && piece.length > 0) {
+          const endPos = pos + piece.length;
+          cleanCursor = endPos + (mapped.clean[endPos] === ' ' ? 1 : 0);
+          start = isFirst ? 0 : mapped.origStarts[pos];
+          end = isLast ? mapped.orig.length : mapped.origEnds[endPos - 1];
+        }
+        const chunkText = isLast ? ensureTerminalPunct(piece) : piece;
+        const norm = normalizeTextForTts(chunkText, normOpts) || chunkText;
         fallbackChunks.push({
           index: fallbackChunks.length,
-          rawText: piece,
-          rawWordCount: countWords(piece),
+          rawText: chunkText,
+          rawWordCount: countWords(chunkText),
           normalizedText: norm,
           wordCount: countWords(norm),
           blockIndices: [blockIndex],
-          endsParagraph: true,
+          blockSegments: [{ blockIndex, start, end }],
+          endsParagraph: isLast,
         });
-      }
+      });
     });
     return fallbackChunks;
   }

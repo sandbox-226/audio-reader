@@ -313,52 +313,53 @@ function fnv1aHex(str) {
 }
 
 export function computeProfileSignature(profile) {
-  const rawControls = profile.controls || {};
+  const p = profile || {};
+  const rawControls = p.controls || {};
   const sortedControls = {};
   for (const k of Object.keys(rawControls).sort()) {
     sortedControls[k] = rawControls[k];
   }
-  const refB64 = profile.reference_audio_base64 ? String(profile.reference_audio_base64) : '';
-  const embB64 = profile.speaker_embedding_base64 ? String(profile.speaker_embedding_base64) : '';
-  const refCodes = Array.isArray(profile.speaker_reference_codes) ? profile.speaker_reference_codes : null;
+  const refB64 = p.reference_audio_base64 ? String(p.reference_audio_base64) : '';
+  const embB64 = p.speaker_embedding_base64 ? String(p.speaker_embedding_base64) : '';
+  const refCodes = Array.isArray(p.speaker_reference_codes) ? p.speaker_reference_codes : null;
   const relevant = {
-    speaker_mode: profile.speaker_mode,
-    conditioning_mode: profile.conditioning_mode || 'auto',
-    speaker_id: profile.speaker_id || '',
+    speaker_mode: p.speaker_mode,
+    conditioning_mode: p.conditioning_mode || 'auto',
+    speaker_id: p.speaker_id || '',
     has_ref: Boolean(refB64),
     ref_sig: refB64 ? fnv1aHex(refB64) : '',
-    ref_name: profile.reference_audio_filename || '',
+    ref_name: p.reference_audio_filename || '',
     has_emb: Boolean(embB64),
     emb_sig: embB64 ? fnv1aHex(embB64) : '',
     ref_codes_len: refCodes ? refCodes.length : 0,
     ref_codes_sig: refCodes ? fnv1aHex(JSON.stringify(refCodes)) : '',
-    language: profile.language || 'cs',
-    use_textnorm: profile.use_textnorm !== false,
-    use_custom_dict: profile.use_custom_dict !== false,
-    speaking_rate: profile.speaking_rate ?? null,
-    loudness: profile.loudness ?? null,
-    fmax: profile.fmax ?? null,
-    temperature: Number(profile.temperature ?? 0.75).toFixed(2),
-    topk: profile.topk ?? 80,
-    top_p: Number(profile.top_p ?? 0.69).toFixed(2),
-    min_p: Number(profile.min_p ?? 0.0).toFixed(2),
-    repetition_penalty: Number(profile.repetition_penalty ?? 2.4).toFixed(2),
-    repetition_window: profile.repetition_window ?? 96,
-    speaker_cfg_scale: Number(profile.speaker_cfg_scale ?? 1.0).toFixed(2),
-    seed: profile.seed ?? null,
-    laci: Boolean(profile.laci),
+    language: p.language || 'cs',
+    use_textnorm: p.use_textnorm !== false,
+    use_custom_dict: p.use_custom_dict !== false,
+    speaking_rate: p.speaking_rate ?? null,
+    loudness: p.loudness ?? null,
+    fmax: p.fmax ?? null,
+    temperature: Number(p.temperature ?? 0.75).toFixed(2),
+    topk: p.topk ?? 80,
+    top_p: Number(p.top_p ?? 0.69).toFixed(2),
+    min_p: Number(p.min_p ?? 0.0).toFixed(2),
+    repetition_penalty: Number(p.repetition_penalty ?? 2.4).toFixed(2),
+    repetition_window: p.repetition_window ?? 96,
+    speaker_cfg_scale: Number(p.speaker_cfg_scale ?? 1.0).toFixed(2),
+    seed: p.seed ?? null,
+    laci: Boolean(p.laci),
     controls: sortedControls,
-    min_chunk_words: profile.min_chunk_words ?? 48,
-    max_chunk_chars: profile.max_chunk_chars ?? 680,
-    normalize_chunk_loudness: profile.normalize_chunk_loudness !== false,
-    target_lufs: Number(profile.target_lufs ?? -18.0).toFixed(1),
-    voice_cleanup_enabled: Boolean(profile.voice_cleanup_enabled),
-    highpass_hz: Math.round(Number(profile.highpass_hz ?? 85)),
-    limiter_ceiling_db: Number(profile.limiter_ceiling_db ?? -1.5).toFixed(1),
+    min_chunk_words: p.min_chunk_words ?? 48,
+    max_chunk_chars: p.max_chunk_chars ?? 680,
+    normalize_chunk_loudness: p.normalize_chunk_loudness !== false,
+    target_lufs: Number(p.target_lufs ?? -18.0).toFixed(1),
+    voice_cleanup_enabled: Boolean(p.voice_cleanup_enabled),
+    highpass_hz: Math.round(Number(p.highpass_hz ?? 85)),
+    limiter_ceiling_db: Number(p.limiter_ceiling_db ?? -1.5).toFixed(1),
     mp3_bitrate_kbps: 128,
-    sentence_pause_ms: profile.sentence_pause_ms ?? 250,
-    paragraph_pause_ms: profile.paragraph_pause_ms ?? 650,
-    chapter_pause_ms: profile.chapter_pause_ms ?? 1400,
+    sentence_pause_ms: p.sentence_pause_ms ?? 250,
+    paragraph_pause_ms: p.paragraph_pause_ms ?? 650,
+    chapter_pause_ms: p.chapter_pause_ms ?? 1400,
   };
   return fnv1aHex(JSON.stringify(relevant));
 }
@@ -1321,6 +1322,9 @@ export class ZonosBrowserEngine {
       if (!this.ready) {
         await this.init();
       }
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
 
       const first = await this._requestGenerateWav(cleanText, profile, bookLanguage, signal, expectedWordCount);
       if (!allowSkipRecovery || signal?.aborted) {
@@ -1457,7 +1461,8 @@ function parseWavAudioInfo(arrayBuffer) {
       bitsPerSample = view.getUint16(offset + 22, true);
     } else if (chunkId === 0x64617461) {
       dataStart = offset + 8;
-      dataLen = Math.max(0, Math.min(chunkSize, arrayBuffer.byteLength - dataStart));
+      const effectiveSize = chunkSize === 0 ? arrayBuffer.byteLength - dataStart : chunkSize;
+      dataLen = Math.max(0, Math.min(effectiveSize, arrayBuffer.byteLength - dataStart));
       foundData = true;
       break;
     }
@@ -1568,7 +1573,7 @@ function concatWavPcm16(wavBuffers, pauseMs = 200) {
 function splitTextIntoSentenceGroups(text, maxGroupChars = 260) {
   const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
-  const rawParts = cleaned.split(/(?<=[.!?…]["'”“`‘»«)\]]?)\s+(?=[„"«'‘(\[]?[\p{Lu}\d])/u);
+  const rawParts = cleaned.split(/(?<=[.!?…]["'”“`‘»«)\]]?)\s+(?=[„"«'‘(\[]?[\p{L}\d])/u);
   const sentences = [];
   for (const part of rawParts) {
     const p = part.trim();
@@ -1576,7 +1581,8 @@ function splitTextIntoSentenceGroups(text, maxGroupChars = 260) {
     const prev = sentences[sentences.length - 1];
     if (
       prev &&
-      /\b(?:tzv|např|atd|apod|tj|č|str|kap|dr|ing|mgr|bc|mudr|judr|sv|p|st)\.$|\b\p{Lu}\.$/iu.test(prev)
+      (/\b(?:tzv|např|atd|apod|tj|č|str|kap|dr|ing|mgr|bc|mudr|judr|sv|p|st)\.$|\b\p{Lu}\.$/iu.test(prev) ||
+        (/\b\d+\.$/.test(prev) && /^\p{Ll}/u.test(p)))
     ) {
       sentences[sentences.length - 1] = `${prev} ${p}`;
     } else {

@@ -44,7 +44,8 @@ export function decodeWavPcm(arrayBuffer) {
     } else if (chunkId === 0x64617461) {
       // 'data'
       dataStart = offset + 8;
-      dataLen = Math.max(0, Math.min(chunkSize, arrayBuffer.byteLength - dataStart));
+      const effectiveSize = chunkSize === 0 ? arrayBuffer.byteLength - dataStart : chunkSize;
+      dataLen = Math.max(0, Math.min(effectiveSize, arrayBuffer.byteLength - dataStart));
       break;
     }
     offset += 8 + chunkSize + (chunkSize & 1);

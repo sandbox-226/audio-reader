@@ -40,7 +40,7 @@ function createWorkerRpc(worker) {
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
-    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.timer !== null && typeof clearTimeout === 'function') clearTimeout(entry.timer);
     if (ok) entry.resolve();
     else entry.reject(new Error(error || 'OPFS worker error'));
   };
@@ -48,7 +48,7 @@ function createWorkerRpc(worker) {
     dead = true;
     deadError = new Error(ev?.message || 'OPFS worker failed');
     for (const entry of pending.values()) {
-      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.timer !== null && typeof clearTimeout === 'function') clearTimeout(entry.timer);
       entry.reject(deadError);
     }
     pending.clear();
@@ -61,7 +61,7 @@ function createWorkerRpc(worker) {
       }
       const id = nextId++;
       let timer = null;
-      if (timeoutMs > 0) {
+      if (timeoutMs > 0 && typeof setTimeout === 'function') {
         timer = setTimeout(() => {
           if (pending.delete(id)) {
             reject(new Error('OPFS worker RPC timeout'));
@@ -72,7 +72,7 @@ function createWorkerRpc(worker) {
       try {
         worker.postMessage({ ...payload, id }, transfer);
       } catch (err) {
-        if (timer) clearTimeout(timer);
+        if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
         pending.delete(id);
         reject(err);
       }
@@ -139,7 +139,7 @@ export async function createDiskStreamWriter(filename, { preferWorker = false } 
         const worker = new Worker(workerUrl);
         const call = createWorkerRpc(worker);
         try {
-          await call({ type: 'open', filename });
+          await call({ type: 'open', filename }, [], { timeoutMs: 15000 });
           let closed = false;
           return {
             mode: 'opfs-worker',
@@ -147,11 +147,11 @@ export async function createDiskStreamWriter(filename, { preferWorker = false } 
               if (!bytes || bytes.byteLength === 0) return;
               const copy = new Uint8Array(bytes.byteLength);
               copy.set(bytes);
-              await call({ type: 'write', buffer: copy.buffer }, [copy.buffer]);
+              await call({ type: 'write', buffer: copy.buffer }, [copy.buffer], { timeoutMs: 15000 });
             },
             async finalize() {
               if (!closed) {
-                await call({ type: 'close' });
+                await call({ type: 'close' }, [], { timeoutMs: 15000 });
                 closed = true;
               }
               worker.terminate();

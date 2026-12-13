@@ -107,6 +107,7 @@ async function inflateRaw(compressedBytes, { maxBytes = MAX_ZIP_ENTRY_BYTES } = 
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
+        await writer.abort().catch(() => {});
         throw new Error(
           epubMsg(
             'Rozbalená položka EPUBu překračuje maximální povolenou velikost.',
@@ -116,8 +117,22 @@ async function inflateRaw(compressedBytes, { maxBytes = MAX_ZIP_ENTRY_BYTES } = 
       }
       chunks.push(value);
     }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    await writer.abort().catch(() => {});
+    throw err;
   } finally {
     await writeDone;
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+    try {
+      writer.releaseLock();
+    } catch {
+      /* ignore */
+    }
   }
   const out = new Uint8Array(total);
   let offset = 0;
