@@ -418,6 +418,17 @@ export const TRANSLATIONS = {
     'library.clearAudioBtnWithSize': '🧹 Vyčistit vygenerovanou audio cache bloků ({size} / {limit})',
     'library.empty': 'V prohlížeči zatím nejsou uloženy žádné nahrané EPUB knihy.',
     'library.openBtn': 'Otevřít',
+    'library.exportMp3Btn': '💾 MP3',
+    'library.exportMp3Title':
+      'Stáhnout všechny uložené MP3 kapitoly z cache pro aktuálně zvolený hlas (1 MP3 na kapitolu)',
+    'library.exportMp3Progress': 'MP3 {current}/{total}…',
+    'library.exportMp3Empty':
+      'Pro tuto knihu a aktuální hlas („{profile}“) nejsou v cache žádné uložené MP3 úseky.',
+    'library.exportMp3Success': 'Staženo {count} MP3 kapitol z cache.',
+    'library.exportMp3Failed': 'Export uložených MP3 z cache selhal.',
+    'library.exportMp3ShareReadyTitle': 'MP3 kapitoly připraveny',
+    'library.exportMp3ShareReadyMsg':
+      'Připraveno {count} MP3 souborů ({book}). Klepněte na Sdílet / Uložit pro uložení na zařízení.',
     'library.deleteBtn': 'Smazat',
     'library.cardMeta': '{author} · Kapitola {chapter}/{totalChapters} · {words} slov',
     'library.bookMissing': 'Soubor knihy nebyl v databázi nalezen.',
@@ -861,6 +872,17 @@ export const TRANSLATIONS = {
     'library.clearAudioBtnWithSize': '🧹 Clear generated chunk audio cache ({size} / {limit})',
     'library.empty': 'No uploaded EPUB books are saved in this browser yet.',
     'library.openBtn': 'Open',
+    'library.exportMp3Btn': '💾 MP3',
+    'library.exportMp3Title':
+      'Download all cached chapter MP3s for the active voice profile (1 MP3 per chapter)',
+    'library.exportMp3Progress': 'MP3 {current}/{total}…',
+    'library.exportMp3Empty':
+      'No cached MP3 chunks were found for this book and the active voice (“{profile}”).',
+    'library.exportMp3Success': 'Exported {count} cached chapter MP3 file(s).',
+    'library.exportMp3Failed': 'Failed to export cached MP3 files.',
+    'library.exportMp3ShareReadyTitle': 'Chapter MP3s ready',
+    'library.exportMp3ShareReadyMsg':
+      '{count} MP3 files ready ({book}). Tap Share / Save to save them to your device.',
     'library.deleteBtn': 'Delete',
     'library.cardMeta': '{author} · Chapter {chapter}/{totalChapters} · {words} words',
     'library.bookMissing': 'Book file was not found in the database.',

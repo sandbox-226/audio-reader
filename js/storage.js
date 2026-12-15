@@ -613,6 +613,17 @@ export function makeAudioCacheKey(bookId, chapterIndex, chunkIndex, profileSig, 
   return textHash ? `${base}::${textHash}` : base;
 }
 
+function parseAudioCacheKey(key) {
+  const m = String(key || '').match(/::ch(\d+)::ck(\d+)::([^:]+)(?:::([^:]*))?$/);
+  if (!m) return null;
+  return {
+    chapterIndex: Number(m[1]),
+    chunkIndex: Number(m[2]),
+    profileSig: m[3],
+    textHash: m[4] || '',
+  };
+}
+
 export function extractCachedAudio(record) {
   if (!record) return null;
   if (record.audioBuffer) {
@@ -1055,6 +1066,59 @@ export async function countChapterCachedChunks(bookId, chapterIndex, chunksOrCou
     tx.oncomplete = () => resolve(count);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+  });
+}
+
+export async function listBookCachedChaptersByProfile(bookId, profileSig) {
+  if (!bookId || !profileSig) return [];
+  const db = await openDb();
+  const useMeta = hasAudioCacheMetaStore(db);
+  if (useMeta) {
+    await ensureAudioCacheMetaSynced(db);
+  }
+  const storeName = useMeta ? 'audio_cache_meta' : 'audio_cache';
+
+  const byChapter = new Map();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const store = tx.objectStore(storeName);
+    const idx = store.index('bookId');
+    const req = idx.openCursor(IDBKeyRange.only(bookId));
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      const rec = cursor.value;
+      const parsed = parseAudioCacheKey(rec?.key);
+      const recSig = parsed?.profileSig || rec?.profileSig || '';
+      if (recSig === profileSig) {
+        const chIdx = parsed ? parsed.chapterIndex : Number(rec?.chapterIndex);
+        const ckIdx = parsed ? parsed.chunkIndex : Number(rec?.chunkIndex);
+        if (Number.isInteger(chIdx) && chIdx >= 0 && Number.isInteger(ckIdx) && ckIdx >= 0) {
+          let chMap = byChapter.get(chIdx);
+          if (!chMap) {
+            chMap = new Map();
+            byChapter.set(chIdx, chMap);
+          }
+          const createdAt = Number(rec?.createdAt) || 0;
+          const prev = chMap.get(ckIdx);
+          if (!prev || createdAt >= prev.createdAt) {
+            chMap.set(ckIdx, { key: rec.key, createdAt });
+          }
+        }
+      }
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new DOMException('Transaction aborted', 'AbortError'));
+  });
+
+  const sortedChapters = [...byChapter.keys()].sort((a, b) => a - b);
+  return sortedChapters.map((chapterIndex) => {
+    const chMap = byChapter.get(chapterIndex);
+    const keys = [...chMap.keys()].sort((a, b) => a - b).map((ckIdx) => chMap.get(ckIdx).key);
+    return { chapterIndex, keys, chunkCount: keys.length };
   });
 }
 

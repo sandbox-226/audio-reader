@@ -62,7 +62,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above configurable limit** (`200 MB – 10 GB`, default **1 GB**; the active chapter is protected during cleanup). |
 | **IndexedDB** | `audio_cache_meta` | Lightweight metadata for `audio_cache` (byte size, last access timestamp for LRU, book/chapter IDs) | Refreshed on cache hits so true LRU eviction and instant stats run without reading MP3 blobs. |
 | **IndexedDB** | `settings` | Active profile, interface language (`uiLang`), font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.17` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-1.18` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; cleaned immediately on abort or within 15 minutes / next export after download (leaving time for the iOS Share Sheet). |
 | **sessionStorage** | `epub_reader_auto_updated_to` | Version targeted by the last automatic SW update reload | Reload loop guard within the current browser session. |
@@ -86,7 +86,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 ### Top Bar
 * **`☰ Chapters`** — opens/closes the side drawer showing the book's table of contents, title, author, and cover image.
 * **`📂 Open EPUB`** — picks an `.epub` file from your computer or phone (you can also drag & drop an `.epub` file anywhere onto the reader window). The book is saved locally in IndexedDB and opens immediately.
-* **`📚 Library`** — lists saved books with author, current chapter, and word count. Lets you **Open** a book, **Delete** it (removes book, progress, and its cached chunks), or click **`🧹 Clear generated chunk audio cache`** to free space without deleting your books or profiles.
+* **`📚 Library`** — lists saved books with author, current chapter, and word count. Lets you **Open** a book, click **`💾 MP3`** to immediately download all cached chapter MP3s from the index for the currently selected voice profile (1 MP3 per chapter, no synthesis or completeness check), **Delete** it (removes book, progress, and its cached chunks), or click **`🧹 Clear generated chunk audio cache`** to free space without deleting your books or profiles.
 * **`🎙 Voices`** — opens the **Voice Profiles & Pronunciation Dictionary** dialog.
 * **Model status pill (`WebGPU: ...`)** — shows live status (e.g., *Not loaded*, *Cached (click)*, *Ready*, *Server connected*) and opens **ZONOS3-Mini Model (WebGPU & Disk Cache)**.
 * **`A−` / `A+`** — decreases or increases reader text size (saved automatically).
@@ -123,6 +123,11 @@ The bottom player bar appears once a book (or sample chapter) is open:
 ### `⬇ Chapter MP3`
 * Synthesizes any remaining uncached chunks in the current chapter, stitches their **128 kbps CBR MP3** frames together, and downloads `<chapter-title>.mp3` (or opens the native Share Sheet on iOS).
 * Uses OPFS streaming (`js/opfs-writer-worker.js`) when available so long chapters consume very little RAM, and automatically falls back to safe in-memory assembly otherwise.
+
+### `💾 MP3` in Library (Bulk export of cached chapters)
+* In the **`📚 Library`** modal, each saved book has a **`💾 MP3`** button for fast batch downloading of everything already cached in browser storage for that book.
+* **How it works:** Scans only the IndexedDB cache index (`audio_cache_meta` / `audio_cache`) for that book and the **currently selected voice profile** — **without parsing the `.epub`, synthesizing missing parts, or checking chapter completeness or metadata** (if a chunk has multiple versions after dictionary edits, the newest cached version is kept automatically).
+* **Output:** Produces **1 MP3 file per cached chapter** (`01_<book-title>.mp3`, `02_<book-title>.mp3`, …). On desktop, files download sequentially; on iOS, all ready MP3 files open together in the Share Sheet. If nothing is cached yet for the active voice, an info toast is shown without running synthesis.
 
 > **Confirmation & safety guards:** Deleting books, clearing audio or model caches, deleting a voice profile, and resetting defaults all ask for confirmation first. Clearing the cached WebGPU model is also blocked while playback, model loading, or export is active.
 

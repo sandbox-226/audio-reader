@@ -62,7 +62,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 | **IndexedDB** | `audio_cache` | Vygenerované a znormalizované MP3 bloky | Automatické **LRU mazání nad konfigurovatelný limit** (`200 MB – 10 GB`, výchozí **1 GB**; aktuální kapitola je při promazávání chráněná). |
 | **IndexedDB** | `audio_cache_meta` | Lehká metadata k `audio_cache` (velikost, čas posledního přístupu pro LRU, ID knihy/kapitoly) | Při přehrání se obnoví čas přístupu, což umožňuje přesné LRU vyřazování bez čtení MP3 blobů. |
 | **IndexedDB** | `settings` | Aktivní profil, jazyk rozhraní (`uiLang`), velikost písma, motiv, režim modelu, URL, lookahead, cooldown, limit MP3 cache, Wake Lock | Drobná nastavení rozhraní. |
-| **Cache Storage** | `epub-zonos-shell-1.17` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
+| **Cache Storage** | `epub-zonos-shell-1.18` | Soubory aplikace (HTML, CSS, JS, ikony, presety, WebGPU engine) | Spravuje Service Worker (`sw.js`). Při aktualizaci verze se stará cache aplikace smaže. |
 | **Cache Storage** | `zonos3-web-models-v6` | Stažené soubory WebGPU modelu (~1,0 GB + případný enkodér) | **Nikdy se nemaže** automaticky při aktualizaci aplikace ani při čištění cache aplikace. |
 | **OPFS** | dočasný soubor exportu | Sekvenčně zapisovaný MP3 soubor při exportu celé kapitoly | Minimalizuje spotřebu operační paměti (RAM); při přerušení se smaže hned, po dokončení nejpozději do 15 min nebo při dalším exportu (dost času pro sdílení na iOS). |
 | **sessionStorage** | `epub_reader_auto_updated_to` | Verze posledního automatického reloadu po aktualizaci SW | Pojistka proti smyčce obnovování během jedné relace. |
@@ -86,7 +86,7 @@ Prohlížeč používá tři oddělená lokální úložiště (`js/storage.js`)
 ### Horní lišta (Topbar)
 * **`☰ Kapitoly`** — otevře nebo zavře boční panel s obsahem kapitol, názvem, autorem a obálkou knihy.
 * **`📂 Otevřít EPUB`** — vybere soubor `.epub` z počítače nebo mobilu (soubor `.epub` lze také přetáhnout myší kamkoli do okna čtečky). Kniha se uloží do prohlížeče a ihned otevře.
-* **`📚 Knihovna`** — otevře seznam uložených knih s autorem, rozečtenou kapitolou a počtem slov. Umožňuje knihu znovu **Otevřít**, **Smazat** (smaže knihu, pozici i její audio mezipaměť) nebo tlačítkem **`🧹 Vyčistit vygenerovanou audio cache bloků`** uvolnit místo po vygenerovaných MP3 blocích bez smazání knih či profilů.
+* **`📚 Knihovna`** — otevře seznam uložených knih s autorem, rozečtenou kapitolou a počtem slov. Umožňuje knihu znovu **Otevřít**, tlačítkem **`💾 MP3`** rovnou stáhnout všechny dosud uložené MP3 kapitoly z cache pro aktuálně zvolený hlas (1 MP3 na kapitolu, bez dogenerování a bez kontroly kompletnosti), **Smazat** (smaže knihu, pozici i její audio mezipaměť) nebo tlačítkem **`🧹 Vyčistit vygenerovanou audio cache bloků`** uvolnit místo po vygenerovaných MP3 blocích bez smazání knih či profilů.
 * **`🎙 Hlasy`** — otevře okno **Profily hlasu & Uživatelský slovník**.
 * **Tlačítko stavu modelu (`WebGPU: ...`)** — ukazuje aktuální stav modelu (např. *Nenačteno*, *Připraven v cache*, *Načteno*, *Režim LAN server*) a otevírá okno **Model ZONOS3-Mini**.
 * **`A−` / `A+`** — zmenší nebo zvětší písmo v textu čtečky (uloží se automaticky).
@@ -123,6 +123,11 @@ Spodní lišta přehrávače se zobrazí po otevření knihy (nebo ukázkové ka
 ### `⬇ MP3 kapitola`
 * Vygeneruje všechny dosud neuložené úseky aktuální kapitoly, pospojuje jejich **128 kbps CBR MP3** snímky za sebou a stáhne (nebo na iOS otevře přes systémový Share Sheet) jeden souvislý soubor `<nazev-kapitoly>.mp3`.
 * Na podporovaných prohlížečích zapisuje průběžně přímo na disk přes OPFS (`js/opfs-writer-worker.js`), takže nezatěžuje operační paměť (RAM) ani u dlouhých kapitol; pokud to prohlížeč nepodporuje, použije automaticky bezpečné spojení v paměti.
+
+### `💾 MP3` v Knihovně (hromadný export uložených kapitol)
+* V okně **`📚 Knihovna`** má každá uložená kniha tlačítko **`💾 MP3`**, které slouží k rychlému hromadnému stažení všeho, co už máte pro tuto knihu vygenerováno v mezipaměti prohlížeče.
+* **Jak funguje:** Rychle projde index v IndexedDB (`audio_cache_meta` / `audio_cache`) pro danou knihu a **aktuálně vybraný hlasový profil** — **bez načítání `.epub` souboru, bez dogenerování chybějících částí a bez kontroly kompletnosti či metadat** (při více verzích téhož úseku po úpravě slovníku automaticky použije nejnovější verzi).
+* **Výstup:** Z uložených bloků pospojuje **1 MP3 soubor na každou nalezenou kapitolu** (`01_<nazev-knihy>.mp3`, `02_<nazev-knihy>.mp3`, …). Na počítači se soubory stáhnou postupně za sebou, na iOS se nabídnou najednou přes systémový Share Sheet. Pokud pro zvolený hlas není v cache žádný úsek, zobrazí se jen informační hlášení a syntéza se nespouští.
 
 > **Poznámka k destrukčním akcím:** Smazání knihy, promazání audio nebo modelové cache, smazání hlasového profilu i obnovení výchozích presetů vždy vyžadují potvrzení v dialogu. Mazání modelu z cache navíc není povoleno během aktivního přehrávání, exportu nebo načítání modelu.
 
