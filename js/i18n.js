@@ -426,6 +426,7 @@ export const TRANSLATIONS = {
       'Pro tuto knihu a aktuální hlas („{profile}“) nejsou v cache žádné uložené MP3 úseky.',
     'library.exportMp3Success': 'Staženo {count} MP3 kapitol z cache.',
     'library.exportMp3Failed': 'Export uložených MP3 z cache selhal.',
+    'library.exportMp3Busy': 'Právě probíhá jiný MP3 export, počkejte prosím na jeho dokončení.',
     'library.exportMp3ShareReadyTitle': 'MP3 kapitoly připraveny',
     'library.exportMp3ShareReadyMsg':
       'Připraveno {count} MP3 souborů ({book}). Klepněte na Sdílet / Uložit pro uložení na zařízení.',
@@ -880,6 +881,7 @@ export const TRANSLATIONS = {
       'No cached MP3 chunks were found for this book and the active voice (“{profile}”).',
     'library.exportMp3Success': 'Exported {count} cached chapter MP3 file(s).',
     'library.exportMp3Failed': 'Failed to export cached MP3 files.',
+    'library.exportMp3Busy': 'Another MP3 export is already in progress. Please wait for it to finish.',
     'library.exportMp3ShareReadyTitle': 'Chapter MP3s ready',
     'library.exportMp3ShareReadyMsg':
       '{count} MP3 files ready ({book}). Tap Share / Save to save them to your device.',

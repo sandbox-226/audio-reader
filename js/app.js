@@ -58,7 +58,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.18';
+const APP_VERSION = '1.19';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -432,11 +432,24 @@ async function releaseActiveExport() {
 }
 
 function scheduleActiveExportRelease() {
+  if (activeExportCleanupTimer !== null) {
+    if (typeof clearTimeout === 'function') {
+      clearTimeout(activeExportCleanupTimer);
+    }
+    activeExportCleanupTimer = null;
+  }
   if (typeof setTimeout !== 'function') return;
   activeExportCleanupTimer = setTimeout(() => {
     releaseActiveExport();
   }, 15 * 60_000);
   activeExportCleanupTimer?.unref?.();
+}
+
+function syncLibraryExportButtonsIdle() {
+  document.querySelectorAll('#library-list .btn-export-cached-mp3').forEach((el) => {
+    el.disabled = false;
+    el.textContent = t('library.exportMp3Btn');
+  });
 }
 
 function cancelPendingPrecompute() {
@@ -2212,7 +2225,11 @@ async function refreshAudioCacheClearButtonLabel() {
 
 // ------------------------------------------------------------------ Saved Books Library Modal
 async function exportBookCachedMp3s(bookSummary, btn) {
-  if (!bookSummary?.id || state.exporting) return;
+  if (!bookSummary?.id) return;
+  if (state.exporting) {
+    toast(t('library.exportMp3Busy'), 'info');
+    return;
+  }
   const profile = getActiveProfile();
   if (!profile) return;
   const profileSig = computeProfileSignature(profile);
@@ -2222,6 +2239,7 @@ async function exportBookCachedMp3s(bookSummary, btn) {
   const exportCtrl = typeof AbortController === 'function' ? new AbortController() : null;
   activeExportAbortCtrl = exportCtrl;
   activeExportBookId = bookSummary.id;
+  let exportedCount = 0;
 
   try {
     const chapters = await listBookCachedChaptersByProfile(bookSummary.id, profileSig);
@@ -2238,7 +2256,16 @@ async function exportBookCachedMp3s(bookSummary, btn) {
     const bookSlug =
       String(bookSummary.title || 'book')
         .replace(/[^\p{L}\p{N}_-]+/gu, '_')
-        .replace(/^_+|_+$/g, '') || 'book';
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 64)
+        .replace(/_+$/g, '') || 'book';
+    const maxChapterNum = chapters.reduce((m, c) => Math.max(m, (c.chapterIndex || 0) + 1), 1);
+    const chapterPadWidth = Math.max(2, String(maxChapterNum).length);
+    const canBatchShareOnIos =
+      isIOSLike() &&
+      typeof navigator?.share === 'function' &&
+      typeof navigator?.canShare === 'function' &&
+      typeof File === 'function';
 
     const exportedFiles = [];
     for (let idx = 0; idx < chapters.length; idx++) {
@@ -2259,101 +2286,130 @@ async function exportBookCachedMp3s(bookSummary, btn) {
           return extractCachedAudio(rec);
         },
       });
+      const isEmptyFile = !file || (typeof file.size === 'number' && file.size === 0);
+      if (isEmptyFile) {
+        if (typeof cleanup === 'function') {
+          await cleanup().catch(() => {});
+        }
+        continue;
+      }
       if (typeof cleanup === 'function') {
         activeExportCleanups.push(cleanup);
       }
       if (exportCtrl?.signal?.aborted) {
         throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
       }
-      const filename = `${String(ch.chapterIndex + 1).padStart(2, '0')}_${bookSlug}.mp3`;
-      exportedFiles.push({ file, filename });
-    }
-
-    let sharedViaOs = false;
-    let shareNeedsUserGesture = false;
-    if (
-      isIOSLike() &&
-      typeof navigator?.share === 'function' &&
-      typeof navigator?.canShare === 'function' &&
-      typeof File === 'function'
-    ) {
-      try {
-        const shareFiles = exportedFiles.map(
-          ({ file, filename }) => new File([file], filename, { type: 'audio/mpeg' })
-        );
-        if (navigator.canShare({ files: shareFiles })) {
-          await navigator.share({
-            files: shareFiles,
-            title: bookSummary.title || bookSlug,
-          });
-          sharedViaOs = true;
-        }
-      } catch (shareErr) {
-        if (shareErr?.name === 'AbortError') {
-          await releaseActiveExport();
-          return;
-        }
-        if (shareErr?.name === 'NotAllowedError') {
-          shareNeedsUserGesture = true;
-        }
-      }
-    }
-
-    if (!sharedViaOs && shareNeedsUserGesture) {
-      const confirmedShare = await confirmAction({
-        title: t('library.exportMp3ShareReadyTitle'),
-        message: t('library.exportMp3ShareReadyMsg', {
-          count: exportedFiles.length,
-          book: bookSummary.title || bookSlug,
-        }),
-        confirmLabel: t('player.exportMp3ShareBtn'),
-        danger: false,
-      });
-      if (!confirmedShare) {
-        await releaseActiveExport();
-        return;
-      }
-      try {
-        const shareFiles = exportedFiles.map(
-          ({ file, filename }) => new File([file], filename, { type: 'audio/mpeg' })
-        );
-        if (navigator.canShare({ files: shareFiles })) {
-          await navigator.share({
-            files: shareFiles,
-            title: bookSummary.title || bookSlug,
-          });
-          sharedViaOs = true;
-        }
-      } catch (retryErr) {
-        if (retryErr?.name === 'AbortError') {
-          await releaseActiveExport();
-          return;
-        }
-      }
-    }
-
-    if (!sharedViaOs) {
-      for (let i = 0; i < exportedFiles.length; i++) {
-        if (exportCtrl?.signal?.aborted) {
-          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
-        }
-        const { file, filename } = exportedFiles[i];
+      const filename = `${String(ch.chapterIndex + 1).padStart(chapterPadWidth, '0')}_${bookSlug}.mp3`;
+      if (canBatchShareOnIos) {
+        exportedFiles.push({ file, filename });
+      } else {
         const url = URL.createObjectURL(file);
         activeExportUrls.push(url);
         const a = document.createElement('a');
         a.href = url;
         a.download = filename;
         a.click();
-        if (i + 1 < exportedFiles.length && typeof setTimeout === 'function') {
+        exportedCount += 1;
+        if (idx + 1 < chapters.length && typeof setTimeout === 'function') {
           await new Promise((r) => setTimeout(r, 180));
         }
       }
     }
 
+    if (canBatchShareOnIos) {
+      if (!exportedFiles.length) {
+        toast(t('library.exportMp3Empty', { profile: profile.name || '' }), 'info');
+        return;
+      }
+      let sharedViaOs = false;
+      let shareNeedsUserGesture = false;
+      let shareError = null;
+      const shareFiles = exportedFiles.map(
+        ({ file, filename }) => new File([file], filename, { type: 'audio/mpeg' })
+      );
+      if (navigator.canShare({ files: shareFiles })) {
+        try {
+          await navigator.share({
+            files: shareFiles,
+            title: bookSummary.title || bookSlug,
+          });
+          sharedViaOs = true;
+        } catch (shareErr) {
+          if (shareErr?.name === 'AbortError') {
+            await releaseActiveExport();
+            return;
+          }
+          if (shareErr?.name === 'NotAllowedError') {
+            shareNeedsUserGesture = true;
+          } else {
+            shareError = shareErr;
+          }
+        }
+      }
+
+      if (!sharedViaOs && shareNeedsUserGesture) {
+        const confirmedShare = await confirmAction({
+          title: t('library.exportMp3ShareReadyTitle'),
+          message: t('library.exportMp3ShareReadyMsg', {
+            count: exportedFiles.length,
+            book: bookSummary.title || bookSlug,
+          }),
+          confirmLabel: t('player.exportMp3ShareBtn'),
+          danger: false,
+        });
+        if (exportCtrl?.signal?.aborted) {
+          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+        }
+        if (!confirmedShare) {
+          await releaseActiveExport();
+          return;
+        }
+        if (navigator.canShare({ files: shareFiles })) {
+          try {
+            await navigator.share({
+              files: shareFiles,
+              title: bookSummary.title || bookSlug,
+            });
+            sharedViaOs = true;
+          } catch (retryErr) {
+            if (retryErr?.name === 'AbortError') {
+              await releaseActiveExport();
+              return;
+            }
+            shareError = retryErr;
+          }
+        }
+      }
+
+      if (!sharedViaOs) {
+        if (exportedFiles.length > 1) {
+          throw shareError || new Error(t('library.exportMp3Failed'));
+        }
+        const { file, filename } = exportedFiles[0];
+        const url = URL.createObjectURL(file);
+        activeExportUrls.push(url);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.click();
+      }
+      exportedCount = exportedFiles.length;
+    }
+
+    if (exportedCount === 0) {
+      toast(t('library.exportMp3Empty', { profile: profile.name || '' }), 'info');
+      return;
+    }
+
     scheduleActiveExportRelease();
-    toast(t('library.exportMp3Success', { count: exportedFiles.length }), 'ok');
+    toast(t('library.exportMp3Success', { count: exportedCount }), 'ok');
   } catch (err) {
-    await releaseActiveExport().catch(() => {});
+    if (exportedCount > 0) {
+      // Keep already-dispatched desktop downloads alive until browsers finish writing them.
+      scheduleActiveExportRelease();
+    } else {
+      await releaseActiveExport().catch(() => {});
+    }
     if (exportCtrl?.signal?.aborted || err?.name === 'AbortError') {
       toast(t('player.exportMp3Interrupted'), 'error');
     } else {
@@ -2369,6 +2425,7 @@ async function exportBookCachedMp3s(bookSummary, btn) {
       btn.disabled = false;
       btn.textContent = t('library.exportMp3Btn');
     }
+    syncLibraryExportButtonsIdle();
   }
 }
 
@@ -2412,6 +2469,7 @@ async function renderLibraryModal() {
     openBtn.textContent = t('library.openBtn');
     exportBtn.textContent = t('library.exportMp3Btn');
     exportBtn.title = t('library.exportMp3Title');
+    exportBtn.disabled = Boolean(state.exporting);
     delBtn.textContent = t('library.deleteBtn');
 
     exportBtn.addEventListener('click', () => exportBookCachedMp3s(b, exportBtn));
@@ -3536,7 +3594,15 @@ async function init() {
       if (typeof cleanup === 'function') {
         activeExportCleanups.push(cleanup);
       }
-      const chTitle = snapChapterTitle.replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '') || 'chapter';
+      if (exportCtrl?.signal?.aborted) {
+        throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+      }
+      const chTitle =
+        snapChapterTitle
+          .replace(/[^\p{L}\p{N}_-]+/gu, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 64)
+          .replace(/_+$/g, '') || 'chapter';
       const downloadFilename = `${String(snapChapterIndex + 1).padStart(2, '0')}_${chTitle}.mp3`;
 
       let sharedViaOs = false;
@@ -3572,6 +3638,9 @@ async function init() {
           confirmLabel: t('player.exportMp3ShareBtn'),
           danger: false,
         });
+        if (exportCtrl?.signal?.aborted) {
+          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+        }
         if (!confirmedShare) {
           await releaseActiveExport();
           await refreshChapterCacheBadge();
@@ -3606,6 +3675,7 @@ async function init() {
       await refreshChapterCacheBadge();
       toast(t('player.exportMp3Success'), 'ok');
     } catch (err) {
+      await releaseActiveExport().catch(() => {});
       if (exportCtrl?.signal?.aborted || err?.name === 'AbortError') {
         toast(t('player.exportMp3Interrupted'), 'error');
       } else {
@@ -3619,6 +3689,7 @@ async function init() {
       state.exporting = false;
       btn.disabled = false;
       btn.textContent = t('player.exportMp3Btn');
+      syncLibraryExportButtonsIdle();
     }
   });
 
@@ -4582,6 +4653,7 @@ async function init() {
     });
     if (!ok) return;
     try {
+      abortActiveChapterExport();
       await clearAllAudioCache();
       await refreshChapterCacheBadge();
       await refreshAudioCacheClearButtonLabel();
