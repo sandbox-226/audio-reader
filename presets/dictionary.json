@@ -310,13 +310,13 @@
   {
     "id": "dict-2a386649",
     "pattern": "clon",
-    "replacement": "cclon",
+    "replacement": "tzlon",
     "match_type": "prefix",
     "case_sensitive": false,
     "language": "cs",
     "stage": "before_norm",
     "enabled": true,
-    "note": "Kořen slova: clona, clony, clonit… → cclon… (brání anglickému čtení počátečního cl)"
+    "note": "Kořen slova: clona, clony, clonit… → tzlon… (brání anglickému čtení počátečního cl)"
   },
   {
     "id": "dict-2ef081ee",
