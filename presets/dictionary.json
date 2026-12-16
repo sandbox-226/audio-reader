@@ -350,5 +350,16 @@
     "stage": "before_norm",
     "enabled": true,
     "note": "Kořen slova: couvat, couvl, couvnout… → co uvat… (brání anglickému čtení cou)"
+  },
+  {
+    "id": "dict-default-cs-chat",
+    "pattern": "(?<![\\p{L}\\p{N}_])chat(?=(?:u|em|y|ů|ům|ech)?(?![\\p{L}\\p{N}_])|ov(?:at|al|ac|án)|uj|bot)",
+    "replacement": "čet",
+    "match_type": "regex",
+    "case_sensitive": false,
+    "language": "cs",
+    "stage": "before_norm",
+    "enabled": true,
+    "note": "Česká výslovnost slova chat, jeho skloňování a odvozenin (chat, chatu, chatem, chaty, chatů, chatům, chatech, chatovat, chatuje, chatbot… → čet…; chrání chatrč, chatrný, chata, chatka, chatař, chatová, dýchat, nechat)"
   }
 ]

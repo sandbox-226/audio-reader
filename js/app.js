@@ -58,7 +58,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.19';
+const APP_VERSION = '1.20';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -652,6 +652,59 @@ function isIOSLike() {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
   return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+let jsonExportInProgress = false;
+
+async function exportJsonFile(jsonText, filename) {
+  if (jsonExportInProgress) return 'cancelled';
+  jsonExportInProgress = true;
+  try {
+    if (
+      isIOSLike() &&
+      typeof navigator?.share === 'function' &&
+      typeof navigator?.canShare === 'function' &&
+      typeof File === 'function'
+    ) {
+      let shareFile = null;
+      for (const mime of ['application/json', 'text/plain']) {
+        try {
+          const candidate = new File([jsonText], filename, { type: mime });
+          if (navigator.canShare({ files: [candidate] })) {
+            shareFile = candidate;
+            break;
+          }
+        } catch {
+          /* try next mime */
+        }
+      }
+      if (shareFile) {
+        try {
+          await navigator.share({ files: [shareFile], title: filename });
+          return 'shared';
+        } catch (shareErr) {
+          if (shareErr?.name === 'AbortError') {
+            return 'cancelled';
+          }
+          // Fall through to anchor download only on non-abort share failures.
+        }
+      }
+    }
+
+    const blob = new Blob([jsonText], {
+      type: isIOSLike() ? 'application/octet-stream' : 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    return 'downloaded';
+  } finally {
+    jsonExportInProgress = false;
+  }
 }
 
 async function confirmAction({ title = '', message = '', confirmLabel = '', danger = true } = {}) {
@@ -4378,7 +4431,9 @@ async function init() {
     e.target.value = '';
   });
 
-  $('#btn-export-profile').addEventListener('click', () => {
+  $('#btn-export-profile').addEventListener('click', async () => {
+    const btn = $('#btn-export-profile');
+    if (btn?.disabled) return;
     const prof = collectProfileFromForm(getFormEditingProfile());
     const hasPrecomputed = Boolean(
       prof.speaker_embedding_base64 ||
@@ -4388,16 +4443,19 @@ async function init() {
     if (hasPrecomputed && exportObj.reference_audio_base64) {
       delete exportObj.reference_audio_base64;
     }
-    const blob = new Blob([JSON.stringify(exportObj, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const safeDlId = String(prof.id || 'profile').replace(/[^A-Za-z0-9._-]+/g, '_');
-    a.download = `${safeDlId}.profile.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-    if (hasPrecomputed) {
-      toast(t('profiles.exportedPortableToast'), 'ok');
+    const filename = `${safeDlId}.profile.json`;
+    const jsonText = JSON.stringify(exportObj, null, 2);
+    if (btn) btn.disabled = true;
+    try {
+      const outcome = await exportJsonFile(jsonText, filename);
+      if (outcome !== 'cancelled' && hasPrecomputed) {
+        toast(t('profiles.exportedPortableToast'), 'ok');
+      }
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
@@ -4493,20 +4551,26 @@ async function init() {
     }
   });
 
-  $('#btn-export-dict').addEventListener('click', () => {
+  $('#btn-export-dict').addEventListener('click', async () => {
+    const btn = $('#btn-export-dict');
+    if (btn?.disabled) return;
     const exportList = serializeDictionaryForExport(state.dictionary);
     if (!exportList.length) {
       toast(t('profiles.dictExportEmpty'), 'info');
       return;
     }
-    const blob = new Blob([JSON.stringify(exportList, null, 2) + '\n'], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'dictionary.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-    toast(t('profiles.dictExportedToast', { count: exportList.length }), 'ok');
+    const jsonText = JSON.stringify(exportList, null, 2) + '\n';
+    if (btn) btn.disabled = true;
+    try {
+      const outcome = await exportJsonFile(jsonText, 'dictionary.json');
+      if (outcome !== 'cancelled') {
+        toast(t('profiles.dictExportedToast', { count: exportList.length }), 'ok');
+      }
+    } catch (err) {
+      toast(t('app.actionFailed', { msg: err?.message || String(err) }), 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   $('#btn-sync-dict').addEventListener('click', async () => {
