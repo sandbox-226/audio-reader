@@ -58,7 +58,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.22';
+const APP_VERSION = '1.23';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -395,8 +395,9 @@ let activeExportUrls = [];
 let activeExportCleanups = [];
 let activeExportCleanupTimer = null;
 // Stream all cached chapters into a single uncompressed ZIP on iOS so the user only picks
-// a destination folder once; split into a second ZIP only for giant books (> ~160 MB).
-const IOS_MP3_ZIP_MAX_BYTES = 160 * 1024 * 1024;
+// a destination folder once. Before large iOS ZIP exports we unload WebGPU LLM weights from RAM
+// (keeping disk cache intact), giving enough WebContent headroom for ~450 MB per ZIP volume.
+const IOS_MP3_ZIP_MAX_BYTES = 450 * 1024 * 1024;
 let precomputeSeq = 0;
 let precomputeAbortCtrl = null;
 let chapterNavSeq = 0;
@@ -2484,6 +2485,29 @@ async function exportBookCachedMp3s(bookSummary, btn) {
         }
       }
     } else if (canBatchShareOnIos) {
+      // Unload WebGPU LLM weights (~1 GB unified RAM) before large iOS ZIP sharing if active,
+      // while leaving a freshly opened app (model not yet loaded) or remote mode untouched.
+      if (
+        zonos?.mode === 'webgpu' &&
+        (zonos.ready || zonos.loading) &&
+        typeof zonos.disposeWebGpu === 'function'
+      ) {
+        if (player?.playing) player.pause();
+        player?.cancelPrebuffer?.();
+        zonos.disposeWebGpu();
+        const progressWrap = $('#model-progress-wrap');
+        if (progressWrap) progressWrap.hidden = true;
+        try {
+          const cacheInfo = await inspectModelDiskCache();
+          updateModelHeaderBadge(Boolean(cacheInfo?.hasCachedShards));
+        } catch {
+          updateModelHeaderBadge(false);
+        }
+        if (typeof setTimeout === 'function') {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+
       let cursor = 0;
       let partNumber = 0;
 
