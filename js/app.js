@@ -1,7 +1,7 @@
 // Main UI controller for EPUB Čtečka & ZONOS3-Mini WebGPU (GitHub Pages & iOS PWA ready).
 
 import { processChunkWav } from './audio-norm.js';
-import { cleanupStaleOpfsExports, exportChapterAsMp3 } from './chapter-export.js';
+import { cleanupStaleOpfsExports, exportChapterAsMp3, exportChaptersAsZip } from './chapter-export.js';
 import { parseEpubBuffer } from './epub.js';
 import { applyI18nToDom, DEFAULT_UI_LOCALE, getUiLocale, setUiLocale, t } from './i18n.js';
 import { AudiobookPlayer } from './ios-player.js';
@@ -58,7 +58,7 @@ import {
 } from './zonos-engine.js';
 
 const $ = (sel) => document.querySelector(sel);
-const APP_VERSION = '1.21';
+const APP_VERSION = '1.22';
 const SHELL_RELOAD_ASSETS = [
   './index.html',
   './styles.css',
@@ -394,8 +394,9 @@ let activeExportBookId = null;
 let activeExportUrls = [];
 let activeExportCleanups = [];
 let activeExportCleanupTimer = null;
-const IOS_MP3_SHARE_BATCH_MAX_FILES = 5;
-const IOS_MP3_SHARE_BATCH_MAX_BYTES = 35 * 1024 * 1024;
+// Stream all cached chapters into a single uncompressed ZIP on iOS so the user only picks
+// a destination folder once; split into a second ZIP only for giant books (> ~160 MB).
+const IOS_MP3_ZIP_MAX_BYTES = 160 * 1024 * 1024;
 let precomputeSeq = 0;
 let precomputeAbortCtrl = null;
 let chapterNavSeq = 0;
@@ -2326,9 +2327,7 @@ async function exportBookCachedMp3s(bookSummary, btn) {
   activeExportBookId = bookSummary.id;
   let exportedCount = 0;
   let totalChapters = 0;
-  let batchEntries = [];
-  let activeSharingBatch = [];
-  let pendingEntry = null;
+  let activeSharingEntries = [];
   let canBatchShareOnIos = false;
 
   try {
@@ -2358,31 +2357,39 @@ async function exportBookCachedMp3s(bookSummary, btn) {
       typeof navigator?.canShare === 'function' &&
       typeof File === 'function';
 
-    let batchBytes = 0;
-    let batchNumber = 0;
-
-    const shareIosBatch = async (entries, { hasMoreChapters }) => {
-      if (!entries.length) return 'empty';
-      const currentBatchNum = batchNumber + 1;
-      const isMultiBatch = currentBatchNum > 1 || hasMoreChapters;
-      const shareFiles = entries.map(
-        ({ file, filename }) => new File([file], filename, { type: 'audio/mpeg' })
-      );
-      if (!navigator.canShare({ files: shareFiles })) {
+    const shareSingleFileOnIos = async ({
+      file,
+      filename,
+      mimeCandidates,
+      needsProactivePrompt,
+      dialogTitle,
+      dialogMsg,
+      confirmLabel,
+    }) => {
+      let shareFile = null;
+      for (const mime of mimeCandidates) {
+        try {
+          const candidate = new File([file], filename, { type: mime });
+          if (navigator.canShare({ files: [candidate] })) {
+            shareFile = candidate;
+            break;
+          }
+        } catch {
+          /* try next mime */
+        }
+      }
+      if (!shareFile) {
         throw new Error(t('library.exportMp3Failed'));
       }
 
-      const shareTitle = bookSummary.title || bookSlug;
       let sharedViaOs = false;
-      // After the first batch returns from iOS Share Sheet, user activation has expired,
-      // so proactively show the batch-ready prompt to obtain a fresh tap gesture.
-      let shareNeedsUserGesture = currentBatchNum > 1;
+      let shareNeedsUserGesture = Boolean(needsProactivePrompt);
       let shareError = null;
 
       if (!shareNeedsUserGesture) {
         try {
           // Omit `title`/`text` so iOS "Save to Files" does not create an extra `text.txt`.
-          await navigator.share({ files: shareFiles });
+          await navigator.share({ files: [shareFile] });
           sharedViaOs = true;
         } catch (shareErr) {
           if (shareErr?.name === 'AbortError') {
@@ -2397,30 +2404,10 @@ async function exportBookCachedMp3s(bookSummary, btn) {
       }
 
       if (!sharedViaOs && shareNeedsUserGesture) {
-        const from = entries[0].chapterNum;
-        const to = entries[entries.length - 1].chapterNum;
-        const done = exportedCount + entries.length;
-        const dialogTitle = isMultiBatch
-          ? t('library.exportMp3BatchReadyTitle', { batch: currentBatchNum })
-          : t('library.exportMp3ShareReadyTitle');
-        const dialogMsg = isMultiBatch
-          ? entries.length === 1
-            ? t('library.exportMp3BatchReadySingleMsg', { from, done, total: totalChapters })
-            : t('library.exportMp3BatchReadyMsg', {
-                count: entries.length,
-                from,
-                to,
-                done,
-                total: totalChapters,
-              })
-          : t('library.exportMp3ShareReadyMsg', {
-              count: entries.length,
-              book: shareTitle,
-            });
         const confirmedShare = await confirmAction({
           title: dialogTitle,
           message: dialogMsg,
-          confirmLabel: t('player.exportMp3ShareBtn'),
+          confirmLabel,
           danger: false,
         });
         if (exportCtrl?.signal?.aborted) {
@@ -2431,7 +2418,7 @@ async function exportBookCachedMp3s(bookSummary, btn) {
         }
         try {
           // Omit `title`/`text` so iOS "Save to Files" does not create an extra `text.txt`.
-          await navigator.share({ files: shareFiles });
+          await navigator.share({ files: [shareFile] });
           sharedViaOs = true;
         } catch (retryErr) {
           if (retryErr?.name === 'AbortError') {
@@ -2444,26 +2431,16 @@ async function exportBookCachedMp3s(bookSummary, btn) {
       if (!sharedViaOs) {
         throw shareError || new Error(t('library.exportMp3Failed'));
       }
-
-      batchNumber = currentBatchNum;
-      exportedCount += entries.length;
-      if (hasMoreChapters) {
-        // Release completed batch OPFS files before building the next batch so
-        // multi-chapter books stay within both iOS RAM and OPFS storage budgets.
-        await releaseExportEntries(entries);
-      }
       return 'shared';
     };
 
     let cancelledByUser = false;
-    for (let idx = 0; idx < chapters.length; idx++) {
-      if (exportCtrl?.signal?.aborted) {
-        throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
-      }
+
+    if (canBatchShareOnIos && chapters.length === 1) {
+      const ch = chapters[0];
       if (btn) {
-        btn.textContent = t('library.exportMp3Progress', { current: idx + 1, total: chapters.length });
+        btn.textContent = t('library.exportMp3Progress', { current: 1, total: 1 });
       }
-      const ch = chapters[idx];
       const { file, cleanup } = await exportChapterAsMp3({
         totalChunks: ch.keys.length,
         getChunkAudio: async (chunkPos) => {
@@ -2479,58 +2456,170 @@ async function exportBookCachedMp3s(bookSummary, btn) {
         if (typeof cleanup === 'function') {
           await cleanup().catch(() => {});
         }
-        continue;
-      }
-      if (typeof cleanup === 'function') {
-        activeExportCleanups.push(cleanup);
-      }
-      if (exportCtrl?.signal?.aborted) {
-        throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
-      }
-      const chapterNum = ch.chapterIndex + 1;
-      const filename = `${String(chapterNum).padStart(chapterPadWidth, '0')}_${bookSlug}.mp3`;
-      if (canBatchShareOnIos) {
-        const fileSize = Number(file?.size) || 0;
-        const entry = { file, filename, chapterNum, cleanup, size: fileSize };
-
-        if (batchEntries.length > 0 && batchBytes + fileSize > IOS_MP3_SHARE_BATCH_MAX_BYTES) {
-          pendingEntry = entry;
-          const batchToShare = batchEntries;
-          batchEntries = [];
-          batchBytes = 0;
-          activeSharingBatch = batchToShare;
-          const outcome = await shareIosBatch(batchToShare, { hasMoreChapters: true });
-          activeSharingBatch = [];
-          if (outcome === 'cancelled') {
-            await releaseExportEntries([...batchToShare, pendingEntry]);
-            pendingEntry = null;
-            cancelledByUser = true;
-            break;
-          }
-          pendingEntry = null;
-        }
-
-        batchEntries.push(entry);
-        batchBytes += fileSize;
-
-        const hasMoreInLoop = idx + 1 < chapters.length;
-        if (
-          batchEntries.length >= IOS_MP3_SHARE_BATCH_MAX_FILES ||
-          batchBytes >= IOS_MP3_SHARE_BATCH_MAX_BYTES
-        ) {
-          const batchToShare = batchEntries;
-          batchEntries = [];
-          batchBytes = 0;
-          activeSharingBatch = batchToShare;
-          const outcome = await shareIosBatch(batchToShare, { hasMoreChapters: hasMoreInLoop });
-          activeSharingBatch = [];
-          if (outcome === 'cancelled') {
-            await releaseExportEntries(batchToShare);
-            cancelledByUser = true;
-            break;
-          }
-        }
       } else {
+        if (typeof cleanup === 'function') {
+          activeExportCleanups.push(cleanup);
+        }
+        activeSharingEntries = [{ cleanup }];
+        if (exportCtrl?.signal?.aborted) {
+          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+        }
+        const chapterNum = ch.chapterIndex + 1;
+        const filename = `${String(chapterNum).padStart(chapterPadWidth, '0')}_${bookSlug}.mp3`;
+        const outcome = await shareSingleFileOnIos({
+          file,
+          filename,
+          mimeCandidates: ['audio/mpeg'],
+          needsProactivePrompt: false,
+          dialogTitle: t('player.exportMp3ShareReadyTitle'),
+          dialogMsg: t('player.exportMp3ShareReadyMsg', { filename }),
+          confirmLabel: t('player.exportMp3ShareBtn'),
+        });
+        activeSharingEntries = [];
+        if (outcome === 'cancelled') {
+          await releaseExportEntries([{ cleanup }]);
+          cancelledByUser = true;
+        } else {
+          exportedCount = 1;
+        }
+      }
+    } else if (canBatchShareOnIos) {
+      let cursor = 0;
+      let partNumber = 0;
+
+      while (cursor < chapters.length) {
+        if (exportCtrl?.signal?.aborted) {
+          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+        }
+        const sliceStart = cursor;
+        const chapterDescriptors = chapters.slice(sliceStart).map((ch) => {
+          const chapterNum = ch.chapterIndex + 1;
+          return {
+            chapterNum,
+            filename: `${String(chapterNum).padStart(chapterPadWidth, '0')}_${bookSlug}.mp3`,
+            totalChunks: ch.keys.length,
+            getChunkAudio: async (chunkPos) => {
+              if (exportCtrl?.signal?.aborted) {
+                throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+              }
+              const rec = await getCachedChunkAudio(ch.keys[chunkPos], { touch: false });
+              return extractCachedAudio(rec);
+            },
+          };
+        });
+
+        const zipRes = await exportChaptersAsZip({
+          chapters: chapterDescriptors,
+          onChapterStart: ({ index }) => {
+            if (btn) {
+              btn.textContent = t('library.exportMp3Progress', {
+                current: sliceStart + index + 1,
+                total: chapters.length,
+              });
+            }
+          },
+          shouldStopAfterChapter: ({ writtenBytes }) => writtenBytes >= IOS_MP3_ZIP_MAX_BYTES,
+        });
+
+        cursor = sliceStart + Math.max(1, Number(zipRes?.chaptersProcessed) || chapterDescriptors.length);
+        const isEmptyZip =
+          !zipRes?.file ||
+          !zipRes?.entryCount ||
+          (typeof zipRes.file.size === 'number' && zipRes.file.size === 0);
+        if (isEmptyZip) {
+          if (typeof zipRes?.cleanup === 'function') {
+            await zipRes.cleanup().catch(() => {});
+          }
+          continue;
+        }
+        if (typeof zipRes.cleanup === 'function') {
+          activeExportCleanups.push(zipRes.cleanup);
+        }
+        activeSharingEntries = [{ cleanup: zipRes.cleanup }];
+        if (exportCtrl?.signal?.aborted) {
+          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+        }
+
+        const hasMoreChapters = cursor < chapters.length;
+        const currentPartNum = partNumber + 1;
+        const isMultiPart = currentPartNum > 1 || hasMoreChapters;
+        const fromCh = zipRes.firstChapterNum ?? chapters[sliceStart].chapterIndex + 1;
+        const toCh = zipRes.lastChapterNum ?? chapters[Math.min(cursor - 1, chapters.length - 1)].chapterIndex + 1;
+        const zipFilename = isMultiPart
+          ? `${bookSlug}_${String(fromCh).padStart(chapterPadWidth, '0')}-${String(toCh).padStart(chapterPadWidth, '0')}.zip`
+          : `${bookSlug}.zip`;
+        const doneSoFar = exportedCount + zipRes.entryCount;
+
+        const outcome = await shareSingleFileOnIos({
+          file: zipRes.file,
+          filename: zipFilename,
+          mimeCandidates: ['application/zip', 'application/octet-stream'],
+          needsProactivePrompt: currentPartNum > 1,
+          dialogTitle: isMultiPart
+            ? t('library.exportZipPartReadyTitle', { part: currentPartNum })
+            : t('library.exportZipReadyTitle'),
+          dialogMsg: isMultiPart
+            ? t('library.exportZipPartReadyMsg', {
+                filename: zipFilename,
+                from: fromCh,
+                to: toCh,
+                done: doneSoFar,
+                total: totalChapters,
+              })
+            : t('library.exportZipReadyMsg', {
+                filename: zipFilename,
+                count: zipRes.entryCount,
+              }),
+          confirmLabel: t('library.exportZipShareBtn'),
+        });
+        activeSharingEntries = [];
+
+        if (outcome === 'cancelled') {
+          await releaseExportEntries([{ cleanup: zipRes.cleanup }]);
+          cancelledByUser = true;
+          break;
+        }
+
+        partNumber = currentPartNum;
+        exportedCount += zipRes.entryCount;
+        if (hasMoreChapters) {
+          await releaseExportEntries([{ cleanup: zipRes.cleanup }]);
+        }
+      }
+    } else {
+      for (let idx = 0; idx < chapters.length; idx++) {
+        if (exportCtrl?.signal?.aborted) {
+          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+        }
+        if (btn) {
+          btn.textContent = t('library.exportMp3Progress', { current: idx + 1, total: chapters.length });
+        }
+        const ch = chapters[idx];
+        const { file, cleanup } = await exportChapterAsMp3({
+          totalChunks: ch.keys.length,
+          getChunkAudio: async (chunkPos) => {
+            if (exportCtrl?.signal?.aborted) {
+              throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+            }
+            const rec = await getCachedChunkAudio(ch.keys[chunkPos], { touch: false });
+            return extractCachedAudio(rec);
+          },
+        });
+        const isEmptyFile = !file || (typeof file.size === 'number' && file.size === 0);
+        if (isEmptyFile) {
+          if (typeof cleanup === 'function') {
+            await cleanup().catch(() => {});
+          }
+          continue;
+        }
+        if (typeof cleanup === 'function') {
+          activeExportCleanups.push(cleanup);
+        }
+        if (exportCtrl?.signal?.aborted) {
+          throw new DOMException(t('player.exportMp3Interrupted'), 'AbortError');
+        }
+        const chapterNum = ch.chapterIndex + 1;
+        const filename = `${String(chapterNum).padStart(chapterPadWidth, '0')}_${bookSlug}.mp3`;
         const url = URL.createObjectURL(file);
         activeExportUrls.push(url);
         const a = document.createElement('a');
@@ -2541,19 +2630,6 @@ async function exportBookCachedMp3s(bookSummary, btn) {
         if (idx + 1 < chapters.length && typeof setTimeout === 'function') {
           await new Promise((r) => setTimeout(r, 180));
         }
-      }
-    }
-
-    if (canBatchShareOnIos && !cancelledByUser && batchEntries.length > 0) {
-      const batchToShare = batchEntries;
-      batchEntries = [];
-      batchBytes = 0;
-      activeSharingBatch = batchToShare;
-      const outcome = await shareIosBatch(batchToShare, { hasMoreChapters: false });
-      activeSharingBatch = [];
-      if (outcome === 'cancelled') {
-        await releaseExportEntries(batchToShare);
-        cancelledByUser = true;
       }
     }
 
@@ -2576,14 +2652,8 @@ async function exportBookCachedMp3s(bookSummary, btn) {
     toast(t('library.exportMp3Success', { count: exportedCount }), 'ok');
   } catch (err) {
     if (canBatchShareOnIos) {
-      const unshared = [
-        ...activeSharingBatch,
-        ...batchEntries,
-        ...(pendingEntry ? [pendingEntry] : []),
-      ];
-      activeSharingBatch = [];
-      batchEntries = [];
-      pendingEntry = null;
+      const unshared = [...activeSharingEntries];
+      activeSharingEntries = [];
       if (exportedCount > 0) {
         await releaseExportEntries(unshared).catch(() => {});
         scheduleActiveExportRelease();

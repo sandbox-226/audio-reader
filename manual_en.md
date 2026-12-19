@@ -62,7 +62,7 @@ The browser keeps app state across three separate local storage mechanisms (`js/
 | **IndexedDB** | `audio_cache` | Generated & normalized MP3 chunks | Automatic **LRU eviction above configurable limit** (`200 MB – 10 GB`, default **1 GB**; the active chapter is protected during cleanup). |
 | **IndexedDB** | `audio_cache_meta` | Lightweight metadata for `audio_cache` (byte size, last access timestamp for LRU, book/chapter IDs) | Refreshed on cache hits so true LRU eviction and instant stats run without reading MP3 blobs. |
 | **IndexedDB** | `settings` | Active profile, interface language (`uiLang`), font size, theme, model mode, URLs, lookahead, cooldown, MP3 cache limit, Wake Lock | Lightweight UI preferences. |
-| **Cache Storage** | `epub-zonos-shell-1.21` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
+| **Cache Storage** | `epub-zonos-shell-1.22` | App files (HTML, CSS, JS, icons, presets, WebGPU engine) | Managed by Service Worker (`sw.js`). Old shell caches are removed automatically on updates. |
 | **Cache Storage** | `zonos3-web-models-v6` | Downloaded WebGPU model weights (~1.0 GB + optional encoders) | **Never deleted** automatically during app updates or shell cache resets. |
 | **OPFS** | temporary export file | Sequentially streamed MP3 file during chapter export | Minimizes RAM usage; cleaned immediately on abort or within 15 minutes / next export after download (leaving time for the iOS Share Sheet). |
 | **sessionStorage** | `epub_reader_auto_updated_to` | Version targeted by the last automatic SW update reload | Reload loop guard within the current browser session. |
@@ -127,7 +127,7 @@ The bottom player bar appears once a book (or sample chapter) is open:
 ### `💾 MP3` in Library (Bulk export of cached chapters)
 * In the **`📚 Library`** modal, each saved book has a **`💾 MP3`** button for fast batch downloading of everything already cached in browser storage for that book.
 * **How it works:** Scans only the IndexedDB cache index (`audio_cache_meta` / `audio_cache`) for that book and the **currently selected voice profile** — **without parsing the `.epub`, synthesizing missing parts, or checking chapter completeness or metadata** (if a chunk has multiple versions after dictionary edits, the newest cached version is kept automatically).
-* **Output:** Produces **1 MP3 file per cached chapter** (`01_<book-title>.mp3`, `02_<book-title>.mp3`, …). On desktop, files download sequentially; on iOS, larger books are automatically sent to the Share Sheet in **safe batches** (up to 5 chapters / ~35 MB per batch) to stay well within iOS WebKit memory limits. If nothing is cached yet for the active voice, an info toast is shown without running synthesis.
+* **Output:** Produces **1 MP3 file per cached chapter** (`01_<book-title>.mp3`, `02_<book-title>.mp3`, …). On desktop, files download sequentially; on iOS, multiple chapters are streamed via OPFS into **one uncompressed `.zip` archive** (`<book-title>.zip` — save once, tap once in Files to unzip; only very large books over ~160 MB split into multiple ZIP parts). If nothing is cached yet for the active voice, an info toast is shown without running synthesis.
 
 > **Confirmation & safety guards:** Deleting books, clearing audio or model caches, deleting a voice profile, and resetting defaults all ask for confirmation first. Clearing the cached WebGPU model is also blocked while playback, model loading, or export is active.
 
