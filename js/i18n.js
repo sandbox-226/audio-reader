@@ -430,6 +430,12 @@ export const TRANSLATIONS = {
     'library.exportMp3ShareReadyTitle': 'MP3 kapitoly připraveny',
     'library.exportMp3ShareReadyMsg':
       'Připraveno {count} MP3 souborů ({book}). Klepněte na Sdílet / Uložit pro uložení na zařízení.',
+    'library.exportMp3BatchReadyTitle': 'MP3 dávka {batch} připravena',
+    'library.exportMp3BatchReadyMsg':
+      'Připraveno {count} MP3 souborů (kapitoly {from}–{to}, celkem {done}/{total}). Klepněte na Sdílet / Uložit pro uložení této dávky.',
+    'library.exportMp3BatchReadySingleMsg':
+      'Připraven 1 MP3 soubor (kapitola {from}, celkem {done}/{total}). Klepněte na Sdílet / Uložit pro uložení této dávky.',
+    'library.exportMp3PartialSuccess': 'Export ukončen — uloženo {count} z {total} MP3 kapitol.',
     'library.deleteBtn': 'Smazat',
     'library.cardMeta': '{author} · Kapitola {chapter}/{totalChapters} · {words} slov',
     'library.bookMissing': 'Soubor knihy nebyl v databázi nalezen.',
@@ -885,6 +891,12 @@ export const TRANSLATIONS = {
     'library.exportMp3ShareReadyTitle': 'Chapter MP3s ready',
     'library.exportMp3ShareReadyMsg':
       '{count} MP3 files ready ({book}). Tap Share / Save to save them to your device.',
+    'library.exportMp3BatchReadyTitle': 'MP3 batch {batch} ready',
+    'library.exportMp3BatchReadyMsg':
+      '{count} MP3 files ready (chapters {from}–{to}, {done}/{total} total). Tap Share / Save to save this batch.',
+    'library.exportMp3BatchReadySingleMsg':
+      '1 MP3 file ready (chapter {from}, {done}/{total} total). Tap Share / Save to save this batch.',
+    'library.exportMp3PartialSuccess': 'Export stopped — saved {count} of {total} MP3 chapters.',
     'library.deleteBtn': 'Delete',
     'library.cardMeta': '{author} · Chapter {chapter}/{totalChapters} · {words} words',
     'library.bookMissing': 'Book file was not found in the database.',
